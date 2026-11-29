@@ -51,6 +51,9 @@ import { receiptOwnerChat } from '../agents/chat-owner-ingress.js';
  * agents/owner-status-reply.ts through the same outbox to the same handle; the
  * receipt, dedupe, cursor and acks.jsonl record are unchanged.
  *
+ * The pairing prompt's own self-chat echo is skipped: the row is
+ * consumed by the cursor but never receipted, acked or shared.
+ *
  * Cursor rules: first run baselines to the current max ROWID (history is never
  * replayed). A message advances the cursor once it is receipted or permanently
  * refused. A transient failure (queue/dedupe store unavailable) stops the batch
@@ -178,6 +181,18 @@ const loadStatusReply = async (): Promise<IMessageStatusReply | null> => {
     return typeof loader === 'function' ? await (loader as () => Promise<IMessageStatusReply | null>)() : null;
   } catch { return null; }
 };
+
+/**
+ * Phantom's own owner pairing prompt (owner-pair.ts PAIR_TEXT; a test keeps the two equal).
+ * Defined here, not imported: this module is in the Tier-1 import closure and owner-pair.ts
+ * would pull smol-toml, the agent-network rewrite and a web route into it.
+ */
+export const PAIR_PROMPT_TEXT = 'Phantom: reply YES to get fleet updates here.';
+
+/** True for the pairing prompt echoed back from the self-chat (trimmed, whitespace collapsed; exact match only). */
+export function isPairPromptEcho(text: string): boolean {
+  return text.trim().replace(/\s+/g, ' ') === PAIR_PROMPT_TEXT;
+}
 
 /** Map one allowlisted chat.db row to a canonical channel message. */
 export function imessageChannelMessage(msg: IntakeMsg): ChannelMessage | null {
@@ -327,6 +342,8 @@ export async function ingestIMessages(cfg: AshlrConfig, deps: IMessageIngestDeps
           result.deferred = true;
           break;
         }
+      } else if (isPairPromptEcho(msg.text)) {
+        // Phantom's own pairing prompt echoed back from the self-chat: consume the row, nothing else.
       } else if (message) {
         current = msg.rowid;
         currentHandle = msg.handle;
