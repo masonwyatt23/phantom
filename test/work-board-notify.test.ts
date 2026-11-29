@@ -105,8 +105,8 @@ describe('planNotifications', () => {
       evidence: { asOf: AT, source: 'bus-reply:rb-2', pr: 4321, head: 'fakeheadsha' } });
     const plan = planNotifications([blocked, verified], new Set());
     expect(plan.notices.map(n => n.text)).toEqual([
-      `BLOCKED req-fake-1 as of ${AT} — fake-dep-123 (source: bus-reply:rb-1)`,
-      `VERIFIED req-fake-2 as of ${AT} — PR #4321 head fakeheadsha (source: bus-reply:rb-2)`]);
+      `BLOCKED req-fake-1 as of ${AT} — fake-dep-123 (evidence date: unknown; evidence source: unknown) (source: bus-reply:rb-1)`,
+      `VERIFIED req-fake-2 as of ${AT} — PR #4321 head fakeheadsha (evidence date: unknown; evidence source: unknown) (source: bus-reply:rb-2)`]);
   });
 
   it('never posts RUNNING or RECEIVED transitions', () => {
@@ -383,7 +383,9 @@ describe('cmdFleetBoardNotify on real durable stores', { timeout: 60_000 }, () =
     const notice = slack.mock.calls[0]![0] as BoardNotice;
     expect(notice.sourceChannel).toBe('slack');
     expect(notice.sourceThread).toBe(TS_A);
-    expect(notice.text).toBe(`BLOCKED slack-order-1 as of ${new Date(now).toISOString()} — fake-dep-123 (source: bus-reply:fake-blocked-reply)`);
+    const recordedAt = new Date(now).toISOString();
+    expect(notice.text).toBe(`BLOCKED slack-order-1 as of ${recordedAt} — fake-dep-123 `
+      + `(evidence date: ${recordedAt}; evidence source: bus-reply:fake-blocked-reply) (source: bus-reply:fake-blocked-reply)`);
 
     // Third pass: no transition, nothing sent.
     expect(await cmdFleetBoardNotify(['--root', root, '--state-dir', dir, '--json'], { senders: { slack }, now: () => now })).toBe(0);

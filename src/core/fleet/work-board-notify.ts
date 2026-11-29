@@ -80,6 +80,8 @@ export interface BoardTransitionEvidence {
   owner?: string;
   claimReceipt?: string;
   dependency?: string;
+  evidenceAt?: string;
+  evidenceSource?: string;
   pr?: number;
   head?: string;
   tests?: string;
@@ -110,6 +112,9 @@ function transitionEvidence(item: BoardSnapshotItem): BoardTransitionEvidence {
     if (tests !== undefined) evidence.tests = tests;
     if (artifact !== undefined) evidence.artifact = artifact;
   }
+  const outcome = item.state === 'BLOCKED' ? item.blocker : item.state === 'VERIFIED' ? item.verified : null;
+  if (outcome?.at !== undefined) evidence.evidenceAt = outcome.at;
+  if (outcome?.source !== undefined) evidence.evidenceSource = outcome.source;
   return evidence;
 }
 
@@ -154,7 +159,7 @@ export interface BoardNotice {
   detail: string;
   /** Evidence source label, e.g. `claim:<receipt>` or `bus-reply:<id>`. */
   source: string;
-  /** `<STATE> <itemId> as of <ISO> — <detail> (source: <source>)`. */
+  /** One line with state, as-of time, detail, outcome provenance and source. */
   text: string;
   sourceChannel: string;
   sourceThread: string | null;
@@ -275,10 +280,29 @@ function transitionDeltaMaterial(t: BoardTransition): string | null {
   });
 }
 
+function noticeEvidenceDate(value: string | undefined): string {
+  const date = typeof value === 'string' ? value.trim() : '';
+  const day = /^(\d{4}-\d{2}-\d{2})T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/.exec(date)?.[1];
+  if (day === undefined || !Number.isFinite(Date.parse(date))) return 'unknown';
+  // Date.parse can normalize an impossible day into the following month.
+  const midnight = new Date(`${day}T00:00:00Z`);
+  return Number.isFinite(midnight.getTime()) && midnight.toISOString().startsWith(day) ? date : 'unknown';
+}
+
 /** Compose the single-line thread message; the whole line is scrubbed so
  * a secret-looking substring in untrusted evidence can never ride out. */
-export function boardNoticeText(state: BoardNotifyState, itemId: string, asOf: string, detail: string, source: string): string {
-  return scrubSecrets(`${state} ${field(itemId, 80)} as of ${field(asOf, 40)} — ${detail} (source: ${field(source, 120)})`);
+export function boardNoticeText(
+  state: BoardNotifyState, itemId: string, asOf: string, detail: string, source: string,
+  outcome?: Pick<BoardTransitionEvidence, 'evidenceAt' | 'evidenceSource'>,
+): string {
+  let provenance = '';
+  if (state !== 'ASSIGNED' && outcome !== undefined) {
+    const evidenceSource = typeof outcome.evidenceSource === 'string'
+      ? field(scrubSecrets(outcome.evidenceSource), 120)
+      : '';
+    provenance = ` (evidence date: ${noticeEvidenceDate(outcome.evidenceAt)}; evidence source: ${evidenceSource || 'unknown'})`;
+  }
+  return scrubSecrets(`${state} ${field(itemId, 80)} as of ${field(asOf, 40)} — ${detail}${provenance} (source: ${field(source, 120)})`);
 }
 
 /** VERIFIED detail budget: at most 1600 printable characters (three
@@ -376,7 +400,7 @@ export function planNotifications(
     notices.push({
       itemId: t.itemId, state, asOf: t.evidence.asOf, delta, detail: text,
       source: t.evidence.source,
-      text: boardNoticeText(state, t.itemId, t.evidence.asOf, text, t.evidence.source),
+      text: boardNoticeText(state, t.itemId, t.evidence.asOf, text, t.evidence.source, t.evidence),
       sourceChannel: t.sourceChannel, sourceThread: t.sourceThread,
     });
   }

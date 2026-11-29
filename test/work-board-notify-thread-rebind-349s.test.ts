@@ -126,7 +126,8 @@ describe('board-notify source-thread rebind', { timeout: 60_000 }, () => {
     });
     expect(noticeB.delta).toMatch(/^[0-9a-f]{24}$/);
     expect(noticeB.delta).not.toBe(deltaA);
-    expect(noticeB.text).toBe(`BLOCKED ${ID} as of ${AT_BLOCKED_B} — ${DEP} (source: ${SOURCE})`);
+    expect(noticeB.text).toBe(`BLOCKED ${ID} as of ${AT_BLOCKED_B} — ${DEP} `
+      + `(evidence date: ${AT_BLOCKED_B}; evidence source: ${SOURCE}) (source: ${SOURCE})`);
 
     const deltaB = noticeB.delta;
     const rowsAfterB = ledgerRows();
