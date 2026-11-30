@@ -3,6 +3,7 @@
  * class attributes and frees the bytes it claims. Uses real temp trees like
  * the steward tests; git worktree removal goes through an injected runner.
  */
+import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -13,6 +14,7 @@ import { applyDiskMaint } from '../src/core/disk-maint/apply.js';
 import { protectedReason, protectedRoots, resolveMaintRoots } from '../src/core/disk-maint/protect.js';
 import { diskMaintSchedule } from '../src/core/disk-maint/schedule.js';
 import { cmdDiskMaint, formatDiskMaint } from '../src/cli/disk-maint.js';
+import { measureWorktreeBytes } from '../src/core/worktree-retention.js';
 
 const NOW = Date.parse('2026-11-01T12:00:00Z');
 const DAY = 86_400_000;
@@ -510,6 +512,94 @@ describe('apply', () => {
     const applied = await applyDiskMaint(plan, { ...deps, runner: async () => { throw new Error('must not run Git'); } });
     expect(applied.totals.refusals).toBe(1);
     expect(applied.totals.failures).toBe(0);
+  });
+
+  it.each(['process', 'queued', 'kept', 'unknown', 'lease'])('keeps a later candidate that becomes active (%s) during the batch', async (signal) => {
+    const names = ['RQ-BATCH-A', 'RQ-BATCH-B'];
+    const paths = names.map(name => dir(`Projects/ashlrai/wt/${name}`, 5));
+    let changed = false;
+    const deps = baseDeps({ only: new Set(['worktrees-jobs']),
+      readJobs: HEALTHY(jobsText(names.map(job => ({ job, state: 'MERGED', ts: '2026-10-01T00:05:00Z' })))),
+      readWorktreeProcesses: async () => changed && signal === 'unknown' ? null :
+        { argv: '', cwd: changed && signal === 'process' ? `n${paths[1]}` : '' },
+    });
+    const plan = await planDiskMaint(deps);
+    expect(plan.classes[0]!.candidates).toHaveLength(2);
+    const applied = await applyDiskMaint(plan, { ...deps, runner: async (_file, args) => {
+      if (args.includes('rev-parse')) return `${home}/repo/.git\n`;
+      expect(args.at(-1)).toBe(paths[0]);
+      rmSync(paths[0]!, { recursive: true });
+      changed = true;
+      if (signal === 'queued' || signal === 'kept') {
+        const queueFile = signal === 'queued' ? 'ready.tsv' : 'keep.txt';
+        const path = file(`.ashlr-runs/queue/${queueFile}`, 0, 0);
+        writeFileSync(path, names[1]!);
+      }
+      if (signal === 'lease') file(`.ashlr-runs/queue/run/${names[1]}.batched`, 1, 0);
+      return '';
+    } });
+    expect(applied.totals).toMatchObject({ done: 1, refusals: 1, failures: 0 });
+    expect(existsSync(paths[1]!)).toBe(true);
+    expect(applied.classes[0]!.results[1]).toMatchObject({ status: 'refused', freedBytes: 0 });
+  });
+
+  it.each(['lease', 'process', 'reopened', 'payload'])('rechecks %s after asynchronous Git inspection', async (signal) => {
+    const name = 'RQ-LATE-ACTIVITY';
+    const wt = dir(`Projects/ashlrai/wt/${name}`, 5);
+    let changed = false;
+    const deps = baseDeps({ only: new Set(['worktrees-jobs']),
+      readJobs: async () => ({ state: 'healthy', text: jobsText([{ job: name, ts: '2026-10-01T00:05:00Z',
+        state: changed && signal === 'reopened' ? 'OPEN' : 'MERGED' }]) }),
+      readWorktreeProcesses: async () => ({ argv: '', cwd: changed && signal === 'process' ? `n${wt}` : '' }),
+    });
+    const plan = await planDiskMaint(deps);
+    expect(plan.classes[0]!.candidates).toHaveLength(1);
+    const applied = await applyDiskMaint(plan, { ...deps, runner: async (_file, args) => {
+      expect(args).toContain('rev-parse');
+      changed = true;
+      if (signal === 'lease') file(`.ashlr-runs/queue/run/${name}.batched`, 1, 0);
+      if (signal === 'payload') file(`Projects/ashlrai/wt/${name}/build/model.gguf`, 32, 0);
+      return `${home}/repo/.git\n`;
+    } });
+    expect(applied.totals).toMatchObject({ done: 0, refusals: 1, failures: 0, freedBytes: 0 });
+    expect(existsSync(wt)).toBe(true);
+  });
+
+  it.each([1024, 8192])('reports current bytes (%i) per class after real Git removal, preserving active and protected trees', async (size) => {
+    const repo = dir('repo', 0);
+    const git = (...args: string[]) => execFileSync('git', ['-C', repo, ...args], { stdio: 'pipe' });
+    git('init', '-q');
+    git('config', 'user.name', 'Disk test');
+    git('config', 'user.email', 'disk@example.com');
+    const ignore = 'build/\n';
+    writeFileSync(join(repo, '.gitignore'), ignore);
+    git('add', '.gitignore');
+    git('commit', '-qm', 'fixture');
+    const names = ['RQ-DONE', 'RQ-LIVE', 'RQ-PAYLOAD'];
+    for (const name of names) git('worktree', 'add', '-qb', name, join(roots.wtDir, name));
+    const blob = file('Projects/ashlrai/wt/RQ-DONE/build/blob', 4096, 0);
+    file('Projects/ashlrai/wt/RQ-LIVE/build/blob', 8192, 0);
+    const payload = file('Projects/ashlrai/wt/RQ-PAYLOAD/build/model.gguf', 32, 0);
+    const log = file('.ashlr-runs/retired.log', 512, 100);
+    const deps = baseDeps({ only: new Set(['run-logs', 'worktrees-jobs']), measure: measureWorktreeBytes,
+      readJobs: HEALTHY(jobsText(names.map(job => ({ job, state: 'MERGED', ts: '2026-10-01T00:05:00Z' })))),
+      readWorktreeProcesses: async () => ({ argv: '', cwd: `n${join(roots.wtDir, 'RQ-LIVE')}` }),
+    });
+    const plan = await planDiskMaint(deps);
+    const worktrees = plan.classes.find(c => c.id === 'worktrees-jobs')!;
+    expect(worktrees).toMatchObject({ bytes: 4096 + ignore.length, reapable: 1,
+      protectReasons: { 'live-process': 1, 'protected-payload': 1 } });
+    writeFileSync(blob, Buffer.alloc(size)); // Ignored build output can change after the preview.
+    const applied = await applyDiskMaint(plan, deps);
+    expect(applied.classes.find(c => c.id === 'worktrees-jobs')).toMatchObject({ freedBytes: size + ignore.length,
+      results: [{ status: 'done', bytesComplete: true }] });
+    expect(applied.classes.find(c => c.id === 'run-logs')).toMatchObject({ freedBytes: 512 });
+    expect(applied.totals).toEqual({ freedBytes: size + 512 + ignore.length, done: 2, failures: 0, refusals: 0 });
+    expect(existsSync(join(roots.wtDir, 'RQ-DONE'))).toBe(false);
+    expect(existsSync(log)).toBe(false);
+    expect(readFileSync(payload)).toEqual(Buffer.alloc(32, 7));
+    expect(readFileSync(join(roots.wtDir, 'RQ-LIVE/build/blob'))).toEqual(Buffer.alloc(8192, 7));
+    for (const name of names) expect(git('branch', '--list', name).toString()).toContain(name);
   });
 
   it('preserves a worktree containing protected payloads, including when they appear after planning', async () => {

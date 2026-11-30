@@ -141,6 +141,13 @@ gains `results` (per-class per-path status and `freedBytes`), updates `freeGb`
 from the runs volume after the sweep, and adds
 `totals.freedBytes`/`failures`. Paths are home-relative sanitized.
 
+Worktree apply refreshes completion, process, queue and keep-list evidence for
+each candidate and again after Git inspection. It measures the current
+worktree before removal: `freedBytes` counts logical bytes removed, rather
+than the preview's old size or a promised physical free-space gain. Each
+successful worktree result includes `bytesComplete`; false means its byte
+count is a floor from a bounded scan. Refused or failed removals count zero.
+
 Dry runs also return typed `reclaimAdvice`, printed in the human view. It
 compares free space with a 150 GB review target, without changing DISKGUARD.
 Only listed, inactive, completed-job archived results contribute to

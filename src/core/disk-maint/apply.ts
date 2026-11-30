@@ -17,7 +17,7 @@
  *                 worktrees simply fail and stay.
  *
  * A failure moves on to the next candidate; freed bytes are counted per
- * class from what actually left the volume (compressed bytes stay behind).
+ * class as logical bytes removed (compressed bytes stay behind).
  */
 import { execFile } from 'node:child_process';
 import {
@@ -36,7 +36,7 @@ import {
 } from './plan.js';
 import { readSource, type Source } from '../fleet/runs-parked-queue.js';
 import { protectedReason, protectedRoots, resolveMaintRoots, type MaintRoots } from './protect.js';
-import { isKeptWorktree, readKeptWorktrees } from '../worktree-retention.js';
+import { isKeptWorktree, measureWorktreeBytes, readKeptWorktrees } from '../worktree-retention.js';
 import { FILTER_LISTING_ARGS, filterDriverOverrides, repoScopedFilterDrivers, withDaemonGitHardening } from '../sandbox/safe-git.js';
 import { worktreeActivity, worktreeHasUnpushed, worktreeHold, worktreeOutcomes, worktreePayloadHold, type WorktreeDeps } from './worktrees.js';
 
@@ -47,8 +47,10 @@ export interface ApplyItemResult {
   path: string;
   action: MaintCandidate['action'];
   status: ApplyStatus;
-  /** Bytes actually reclaimed on the volume (0 for refused/failed). */
+  /** Logical bytes removed (0 for refused/failed), not physical free-space gain. */
   freedBytes: number;
+  /** Worktree size scan completeness; false means freedBytes is a floor. */
+  bytesComplete?: boolean;
   detail?: string;
 }
 export interface ApplyClassResult {
@@ -133,7 +135,7 @@ async function gzipVerified(src: string, dest: string): Promise<number> {
   return lstatSync(dest).size;
 }
 
-async function applyOne(candidate: MaintCandidate, roots: MaintRoots, protectedRootsList: readonly string[], runner: (f: string, a: string[]) => Promise<string>): Promise<ApplyItemResult> {
+async function applyOne(candidate: MaintCandidate, roots: MaintRoots, protectedRootsList: readonly string[], runner: (f: string, a: string[]) => Promise<string>, worktreeEligible: (candidate: MaintCandidate) => Promise<boolean>): Promise<ApplyItemResult> {
   const base = { path: candidate.path, action: candidate.action };
   const problem = candidateStillSafe(candidate, roots, protectedRootsList);
   if (problem === 'gone') return { ...base, status: 'refused', freedBytes: 0, detail: 'already gone' };
@@ -175,15 +177,22 @@ async function applyOne(candidate: MaintCandidate, roots: MaintRoots, protectedR
         if (!physical || !wtRoots.some(root => join(root, basename(candidate.path)) === physical)) {
           return { ...base, status: 'refused', freedBytes: 0, detail: 'escaped worktree roots' };
         }
-        const payloadHold = await worktreePayloadHold(physical, roots, protectedRootsList, Date.now() + 500);
+        let payloadHold = await worktreePayloadHold(physical, roots, protectedRootsList, Date.now() + 500);
         if (payloadHold) return { ...base, status: 'refused', freedBytes: 0, detail: payloadHold };
         const common = (await runner('git', ['-C', physical, 'rev-parse', '--path-format=absolute', '--git-common-dir'])).trim();
         const repo = common.endsWith(`${sep}.git`) ? common.slice(0, -'.git'.length) : common;
         if (!repo || protectedReason(repo, roots, protectedRootsList)) {
           return { ...base, status: 'refused', freedBytes: 0, detail: 'repo unresolvable' };
         }
+        const measured = measureWorktreeBytes(physical);
+        payloadHold = await worktreePayloadHold(physical, roots, protectedRootsList, Date.now() + 500);
+        if (payloadHold) return { ...base, status: 'refused', freedBytes: 0, detail: payloadHold };
+        // Git/payload reads yield: recheck job activity immediately before removal.
+        if (!await worktreeEligible(candidate)) {
+          return { ...base, status: 'refused', freedBytes: 0, detail: 'job activity or completion unverified' };
+        }
         await runner('git', ['-C', repo, 'worktree', 'remove', '--', candidate.path]);
-        return { ...base, status: 'done', freedBytes: candidate.bytes };
+        return { ...base, status: 'done', freedBytes: measured.bytes, bytesComplete: measured.complete };
       }
     }
   } catch (error) {
@@ -196,9 +205,22 @@ export async function applyDiskMaint(plan: DiskMaintPlan, deps: ApplyDeps = {}):
   const rootsList = protectedRoots(roots);
   const runner = deps.runner ?? defaultRunner;
   const readJobs = deps.readJobs ?? ((path: string) => readSource(path, 8 * 1024 * 1024, true));
-  let activity: Awaited<ReturnType<typeof worktreeActivity>> = null;
-  let outcomes: ReturnType<typeof worktreeOutcomes> = null;
-  let refreshAt = 0;
+  const worktreeEligible = async (candidate: MaintCandidate): Promise<boolean> => {
+    try {
+      const name = basename(candidate.path);
+      const observed = worktreeOutcomes(await readJobs(join(roots.runsDir, 'metrics', 'jobs.jsonl')))?.get(name);
+      if (!observed || observed.at !== candidate.mtimeMs ||
+          await (deps.worktreeHasUnpushed ?? worktreeHasUnpushed)(candidate.path, observed.prHead) !== false) return false;
+      // HEAD checks yield too; completion and activity must still agree afterwards.
+      const [activity, outcomes] = await Promise.all([
+        worktreeActivity(roots, deps),
+        readJobs(join(roots.runsDir, 'metrics', 'jobs.jsonl')).then(worktreeOutcomes),
+      ]);
+      const fresh = outcomes?.get(name);
+      return fresh !== undefined && fresh.at === observed.at && fresh.reason === observed.reason && fresh.prHead === observed.prHead &&
+        !isKeptWorktree(candidate.path, readKeptWorktrees()) && worktreeHold(roots, name, activity) === null;
+    } catch { return false; }
+  };
   const classes: ApplyClassResult[] = [];
   for (const cls of plan.classes) {
     const results: ApplyItemResult[] = [];
@@ -207,22 +229,7 @@ export async function applyDiskMaint(plan: DiskMaintPlan, deps: ApplyDeps = {}):
     for (const candidate of cls.candidates) {
       let eligible = true;
       if (candidate.action === 'worktree-remove') {
-        try {
-          if (Date.now() >= refreshAt) {
-            [activity, outcomes] = await Promise.all([
-              worktreeActivity(roots, deps),
-              readJobs(join(roots.runsDir, 'metrics', 'jobs.jsonl')).then(worktreeOutcomes),
-            ]);
-            refreshAt = Date.now() + 5_000;
-          }
-          const name = basename(candidate.path);
-          const fresh = outcomes?.get(name);
-          eligible = fresh !== undefined && fresh.at === candidate.mtimeMs &&
-            worktreeHold(roots, name, activity) === null &&
-            !isKeptWorktree(candidate.path, await readKeptWorktrees()) &&
-            await (deps.worktreeHasUnpushed ?? worktreeHasUnpushed)(candidate.path, fresh.prHead) === false;
-          eligible &&= worktreeHold(roots, name, activity) === null;
-        } catch { eligible = false; }
+        eligible = await worktreeEligible(candidate);
       } else if (cls.id === 'job-artifacts') {
         const job = artifactJobName(basename(candidate.path));
         try {
@@ -231,7 +238,7 @@ export async function applyDiskMaint(plan: DiskMaintPlan, deps: ApplyDeps = {}):
             jobs.state === 'healthy' && completedArtifactJobs(jobs.text).has(job) && artifactJobInactive(roots, job);
         } catch { eligible = false; }
       }
-      const result: ApplyItemResult = eligible ? await applyOne(candidate, roots, rootsList, runner) :
+      const result: ApplyItemResult = eligible ? await applyOne(candidate, roots, rootsList, runner, worktreeEligible) :
         { path: candidate.path, action: candidate.action, status: 'refused', freedBytes: 0, detail: 'job activity or completion unverified' };
       results.push(result);
       item.freedBytes += result.freedBytes;
