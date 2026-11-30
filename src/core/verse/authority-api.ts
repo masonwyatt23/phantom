@@ -597,16 +597,34 @@ export class AuthorityDraftError extends Error {
   }
 }
 
-/** Which compiled key a new grant must name. */
+/**
+ * Which compiled key a new grant must name: the custody helper's ACTUAL key,
+ * and only when it is also a compiled trust root (the root set itself is
+ * still validated by standingTrustRootKeys, which derives every id from its
+ * key). Naming a compiled root the helper does not hold (a fresh machine whose
+ * Secure Enclave key differs from the one in trust-roots.ts) used to be drafted
+ * anyway and only failed at signing with `keyid-mismatch`; it now fails here
+ * with both ids and the fix. Only when the helper reports no key at all
+ * (not installed / not initialized) and exactly one root is compiled is that
+ * root named, so the draft stays previewable until custody is set up.
+ */
 async function signingKeyId(): Promise<string> {
   const roots = STANDING_GRANT_TRUST_ROOTS;
   if (roots.length === 0) {
     throw new AuthorityDraftError('no-trust-roots', 'No custody key is compiled into this build yet — run `ashlr authority setup` and merge the trust-root PR it opens.');
   }
-  if (roots.length === 1) return roots[0]!.keyId;
   const custody = await custodySnapshot(true);
+  if (custody.keyId === null) {
+    if (roots.length === 1) return roots[0]!.keyId;
+    throw new AuthorityDraftError('custody-key-unknown', "The custody helper reports no key, so it cannot be matched to one of the compiled trust roots — run `ashlr authority setup`.");
+  }
   const match = roots.find((root) => root.keyId === custody.keyId);
-  if (!match) throw new AuthorityDraftError('custody-key-unknown', 'The custody helper\'s key is not one of the compiled trust roots.');
+  if (!match) {
+    throw new AuthorityDraftError(
+      'custody-key-unknown',
+      `The custody helper's key ${custody.keyId} is not a compiled trust root (this build trusts ${roots.map((root) => root.keyId).join(', ')}). Run \`ashlr authority setup\` to add it through a trust-root PR; a grant naming any other key cannot be signed.`,
+    );
+  }
   return match.keyId;
 }
 

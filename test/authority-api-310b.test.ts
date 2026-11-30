@@ -21,6 +21,7 @@ const state = vi.hoisted(() => ({
   host: 'a'.repeat(64),
   signMode: 'sign' as 'sign' | 'swap' | 'cancel',
   signCalls: 0,
+  custodyKeyId: null as string | null | undefined,
 }));
 
 vi.mock('../src/core/authority/trust-roots.js', () => ({
@@ -49,7 +50,7 @@ vi.mock('../src/core/authority/custody-client.js', async (importOriginal) => {
       installed: true,
       version: 'test',
       keyInitialized: true,
-      keyId: helpers.TEST_KEY_ID,
+      keyId: state.custodyKeyId === undefined ? helpers.TEST_KEY_ID : state.custodyKeyId,
       githubApp: false,
       claudeToken: null,
       checkedAt: new Date().toISOString(),
@@ -115,6 +116,7 @@ beforeEach(() => {
   state.host = 'a'.repeat(64);
   state.signMode = 'sign';
   state.signCalls = 0;
+  state.custodyKeyId = undefined;
   ctx = { cfg: {} as AshlrConfig, token: TOKEN, allowDispatch: true };
   resetLedgerCachesForTest();
   invalidateStandingPolicyCache();
@@ -269,6 +271,30 @@ describe('actions', () => {
     const res = await call('GET', '/api/verse/authority/draft');
     expect(res?.status).toBe(409);
     expect(res?.body).toMatchObject({ code: 'no-trust-roots' });
+  });
+
+  it('drafting refuses a fresh custody key that is not a compiled root, naming both ids', async () => {
+    state.roots.push(TEST_ROOT);
+    state.custodyKeyId = 'se-p256-ab2308f715ccb879';
+    const res = await call('GET', '/api/verse/authority/draft');
+    expect(res?.status).toBe(409);
+    expect(res?.body).toMatchObject({ code: 'custody-key-unknown' });
+    const error = String(res?.body['error']);
+    expect(error).toContain('se-p256-ab2308f715ccb879');
+    expect(error).toContain(TEST_ROOT.keyId);
+  });
+
+  it('drafting names the key the custody helper holds', async () => {
+    state.roots.push(TEST_ROOT);
+    const draft = await call('GET', '/api/verse/authority/draft');
+    expect((draft!.body['payload'] as Record<string, unknown>)['keyId']).toBe(TEST_ROOT.keyId);
+  });
+
+  it('with no key reported, a single compiled root stays previewable', async () => {
+    state.roots.push(TEST_ROOT);
+    state.custodyKeyId = null;
+    const draft = await call('GET', '/api/verse/authority/draft');
+    expect(draft?.status).toBe(200);
   });
 
   it('the Touch ID flow: draft → grant (the exact digest) → switch → a live policy', async () => {
