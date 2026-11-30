@@ -220,6 +220,67 @@ function activityRecoveryBlocker(activity: ActivityRecord, root?: string, previo
   return reservationRecoveryBlocker(activity.reservations);
 }
 
+/**
+ * Read-only verdict on whether the collector fence under `root` is provably
+ * abandoned: `owner-gone` only when the collector's own recovery would also
+ * authorize it (kernel ESRCH for the marker owner and any lock owner, same
+ * machine, and on the same boot the matching activity record with every
+ * reservation settled). Every other outcome — live, unreadable, ambiguous,
+ * legacy — is `held`. It never acquires, unlinks, signals or writes; the fence
+ * stays for the collector's recovery receipt, install just stops being blocked.
+ */
+export function inspectResourceQuotaRefreshFenceOwner(root: string): 'absent' | 'owner-gone' | 'held' {
+  try {
+    if (typeof root !== 'string' || !isAbsolute(root) || resolve(root) !== root || root === parse(root).root ||
+      root.length > 4096) throw new Error();
+    inspectPrivateDirectory(root);
+    const before = lstatSync(root, { bigint: true });
+    const pendingPath = join(root, '.resource-quota-refresh-pending.json');
+    const lockPath = join(root, '.resource-quota-refresh.lock');
+    const present = (path: string): boolean => {
+      try { lstatSync(path); return true; }
+      catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false; throw error; }
+    };
+    const hasPending = present(pendingPath); const hasLock = present(lockPath);
+    let verdict: 'absent' | 'owner-gone' = 'absent';
+    if (hasPending || hasLock) {
+      let lockPid: number | null = null; let lockToken: string | null = null;
+      if (hasLock) {
+        const lockStat = lstatSync(lockPath, { bigint: true });
+        if (!lockStat.isFile() || lockStat.isSymbolicLink() || lockStat.nlink !== 1n ||
+          typeof process.getuid === 'function' && lockStat.uid !== BigInt(process.getuid())) throw new Error();
+        const lock = readResourceJson(lockPath, 512) as Record<string, unknown>;
+        if (!exact(lock, ['pid', 'token', 'startRef', 'startRefVerified', 'startRefSource']) ||
+          !Number.isSafeInteger(lock.pid) || Number(lock.pid) < 1 || typeof lock.token !== 'string' || !UUID.test(lock.token)) throw new Error();
+        lockPid = Number(lock.pid); lockToken = lock.token;
+        if (!ownerAbsent(lockPid)) throw new Error();
+      }
+      if (hasPending) {
+        const previous = readPendingMarker(pendingPath);
+        const marker = previous.marker;
+        if (marker.schemaVersion !== 3 && marker.schemaVersion !== 4 && marker.schemaVersion !== 5) throw new Error();
+        if (lockToken !== null && (marker.ownerToken !== lockToken || marker.ownerPid !== lockPid)) throw new Error();
+        const boot = currentBoot();
+        if (!boot || marker.bootIdentity.machineDigest !== boot.machineDigest) throw new Error();
+        if (marker.bootIdentity.bootId === boot.bootId) {
+          if (!ownerAbsent(marker.ownerPid)) throw new Error();
+          const activity = readActivity(join(root, ACTIVITY_FILE));
+          if (!activityMatches(activity.record, previous) || activityRecoveryBlocker(activity.record, root, previous, new Map()) !== null) throw new Error();
+        }
+        // A prior boot cannot retain a local owner or native child.
+        const again = readPendingMarker(pendingPath);
+        if (!sameMarker(previous.stat, again.stat) || previous.recordDigest !== again.recordDigest) throw new Error();
+      }
+      verdict = 'owner-gone';
+    }
+    inspectPrivateDirectory(root);
+    const after = lstatSync(root, { bigint: true });
+    if (before.dev !== after.dev || before.ino !== after.ino || before.mode !== after.mode || before.uid !== after.uid ||
+      before.mtimeNs !== after.mtimeNs || before.ctimeNs !== after.ctimeNs) throw new Error();
+    return verdict;
+  } catch { return 'held'; }
+}
+
 export interface ResourceNativeProcessGroupLifecycle {
   preflight?(signal: AbortSignal): Promise<void>;
   prepare(): { spawned(pgid: number): void; settled(receipt: 'not-started' | 'group-exit-confirmed'): void; launcher?: MetadataLaunchDescriptor };

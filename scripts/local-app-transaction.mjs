@@ -155,10 +155,20 @@ export async function requireLocalQuiescence(io) {
   }
   // A closed app is not proof that its native quota child registered or exited.
   // Preserve the collector's own same-boot recovery fence across an app switch.
+  // Fence bytes are never read here. A fence is released only on the collector's
+  // own verified evidence (kernel ESRCH owner, matching marker/activity), obtained
+  // through the injected lease inspector; absent, throwing or any other answer holds.
+  let fenced = false;
   for (const name of ['.resource-quota-refresh-pending.json', '.resource-quota-refresh.lock']) {
     let stat;
     try { stat = io.lstat(join(ledgerRoot, name)); } catch { hold('collector-storage-unsafe', 'quota collector storage is unsafe or uncertain'); }
-    if (stat) hold('collector-pending', 'quota collector work or ownership is unresolved; use supported collector recovery before installation');
+    if (stat) fenced = true;
+  }
+  if (fenced) {
+    let verdict = 'held';
+    try { verdict = io.inspectQuotaFenceOwner ? await io.inspectQuotaFenceOwner(ledgerRoot) : 'held'; } catch { verdict = 'held'; }
+    if (verdict !== 'owner-gone') hold('collector-pending', 'quota collector work or ownership is unresolved; use supported collector recovery before installation');
+    io.log('      quota collector fence has a provably gone owner; leaving it for collector recovery');
   }
 }
 
@@ -475,6 +485,10 @@ export function createLocalAppTransactionIo({packageRoot, home = homedir(), Refu
     executionLeaseCensus: async () => {
       const module = await import(pathToFileURL(join(repoRoot, 'dist/core/sandbox/execution-leases.js')).href);
       return module.censusExecutionLeases();
+    },
+    inspectQuotaFenceOwner: async (root) => {
+      const module = await import(pathToFileURL(join(repoRoot, 'dist/core/resources/quota-refresh-lease.js')).href);
+      return module.inspectResourceQuotaRefreshFenceOwner(root);
     },
     exists: (path) => { try { lstatSync(path); return true; } catch (error) { if (error.code === 'ENOENT') return false; throw error; } },
     mtime: (path) => { try { return statSync(path).mtimeMs; } catch { return null; } },

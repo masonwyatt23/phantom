@@ -745,6 +745,25 @@ describe('identity-bound Phantom native migration', () => {
     expect(readBoundedFile).not.toHaveBeenCalled();
     expect(f.calls.some(call => call[0] === 'exclusive-rename')).toBe(false);
   });
+  it.each(['.resource-quota-refresh-pending.json', '.resource-quota-refresh.lock'])('skips quota fence %s only on a provably-gone owner verdict, never reading fence bytes', async name => {
+    const f = appIo(); const ledger = `${HOME}/.ashlr/account-connections/ledger`;
+    const lstat = f.io.lstat; const logs: string[] = [];
+    const readBoundedFile = vi.fn(() => { throw new Error('quota bytes must not be read'); });
+    const inspectQuotaFenceOwner = vi.fn(async () => 'owner-gone');
+    const io = {...f.io, log: (line: string) => logs.push(line), lstat: (path: string) => path === `${ledger}/${name}` ? {isFile: true, isSymbolicLink: false} : lstat(path), readBoundedFile, inspectQuotaFenceOwner};
+    await expect(requireLocalQuiescence(io)).resolves.toBeUndefined();
+    expect(inspectQuotaFenceOwner).toHaveBeenCalledWith(ledger);
+    expect(readBoundedFile).not.toHaveBeenCalled();
+    expect(logs.join('\n')).toMatch(/provably gone owner/);
+  });
+  it.each([['held'], ['absent'], [undefined], ['owner-gone '], ['throw']])('still holds on quota fence when the owner verdict is %s', async verdict => {
+    const f = appIo(); const ledger = `${HOME}/.ashlr/account-connections/ledger`;
+    const lstat = f.io.lstat; const readBoundedFile = vi.fn(() => { throw new Error('quota bytes must not be read'); });
+    const inspectQuotaFenceOwner = async () => { if (verdict === 'throw') throw new Error('live'); return verdict; };
+    const io = {...f.io, lstat: (path: string) => path === `${ledger}/.resource-quota-refresh.lock` ? {isFile: true, isSymbolicLink: false} : lstat(path), readBoundedFile, inspectQuotaFenceOwner};
+    await expect(requireLocalQuiescence(io)).rejects.toThrow(/quota collector work or ownership is unresolved/);
+    expect(readBoundedFile).not.toHaveBeenCalled();
+  });
   it.each(['.ashlr', '.ashlr/account-connections', '.ashlr/account-connections/ledger'])('holds installation when %s is a symlink, even without a pending marker', async root => {
     const f = appIo(); const selected = selectLocalApp(HASH, f.io);
     const lstat = f.io.lstat;
