@@ -77,12 +77,16 @@ export interface SafeGitOptions extends SafeGitTarget {
   /** Per stream; default 16 MiB. */
   maxOutputBytes?: number;
   signal?: AbortSignal;
-  /** Non-secret commit identity for commits the daemon makes. */
-  identity?: { name: string; email: string };
-  /** Transports beyond https (e.g. `file` to clone a local mirror). Default: https only. */
-  allowProtocols?: readonly 'file'[];
-  /** Set GIT_OPTIONAL_LOCKS=0 (read-only status calls must not rewrite the index). */
-  noOptionalLocks?: boolean;
+  /**
+   * Bounded retry when another live process holds a git lock (index.lock, a
+   * ref lock, config.lock): git could not TAKE the lock, so the attempt
+   * mutated nothing and re-running the same command is safe. Default
+   * SAFE_GIT_LOCK_MAX_RETRIES retries with backoff (SAFE_GIT_LOCK_RETRY_BUDGET_MS
+   * total); 0 disables. The lock file itself is NEVER removed — git records
+   * no owner in it, so nothing here can prove the holder is gone (see
+   * sandbox/stale-git-locks.ts, which only reports locks, never deletes).
+   */
+  lockRetries?: number;
 }
 
 export interface SafeGitResult {
@@ -92,6 +96,10 @@ export interface SafeGitResult {
   stdout: string;
   stderr: string;
   timedOut: boolean;
+  /** Attempts actually made (≥ 1; lock-contention retries add to it). */
+  attempts: number;
+  /** True when at least one attempt failed because another process held a git lock. */
+  lockContention: boolean;
 }
 
 export class SafeGitError extends Error {
