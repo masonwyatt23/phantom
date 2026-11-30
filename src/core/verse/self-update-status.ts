@@ -159,13 +159,59 @@ export async function readSelfUpdateStatus(deps: SelfUpdateDeps = {}): Promise<O
   return result;
 }
 
+/** A successful fetch answers repeat requests for this long. */
+export const FETCH_FRESH_MS = 5_000;
+/** First retry delay after a failure; doubles per consecutive failure. */
+export const FETCH_BACKOFF_BASE_MS = 2_000;
+/** Backoff never grows past this, so a recovered remote is noticed within a minute. */
+export const FETCH_BACKOFF_MAX_MS = 60_000;
+
+interface FetchState {
+  inFlight: Promise<OpsSelfUpdateActionResult> | null;
+  /** Last finished attempt; `until` is when a new git fetch is allowed again. */
+  last: { result: OpsSelfUpdateActionResult; until: number } | null;
+  failures: number;
+}
+
+const fetchStates = new Map<string, FetchState>();
+
+/** Forget cached fetch answers and backoff (tests, and after the checkout moves). */
+export function resetFetchOriginState(): void { fetchStates.clear(); }
+
+/** Delay before the next real fetch after `failures` consecutive failures (bounded exponential). */
+export function fetchBackoffMs(failures: number): number {
+  return Math.min(FETCH_BACKOFF_MAX_MS, FETCH_BACKOFF_BASE_MS * 2 ** Math.max(0, failures - 1));
+}
+
+/**
+ * Fetch origin/master once per repository no matter how many callers ask:
+ * concurrent callers share one git process, a success is reused for
+ * FETCH_FRESH_MS, and failures back off exponentially so a polling UI cannot
+ * turn an unreachable remote into a tight loop of 30s git fetches.
+ */
 export async function fetchOrigin(deps: SelfUpdateDeps = {}): Promise<OpsSelfUpdateActionResult> {
   const failed = (reason: string): OpsSelfUpdateActionResult => ({ ok: false, action: 'fetch', fetchedAt: null, reason });
-  try {
-    const root = (deps.repoRoot ?? repoRoot)();
-    if (!root) return failed('Repository unavailable');
-    const out = await (deps.runGit ?? runGit)(['fetch', '--quiet', 'origin', 'master'], root);
-    if (out.code !== 0) return failed('Fetch failed');
-    return { ok: true, action: 'fetch', fetchedAt: new Date((deps.now ?? Date.now)()).toISOString(), reason: null };
-  } catch { return failed('Fetch failed'); }
+  let root: string | null;
+  try { root = (deps.repoRoot ?? repoRoot)(); } catch { return failed('Fetch failed'); }
+  if (!root) return failed('Repository unavailable');
+  const now = deps.now ?? Date.now;
+  let state = fetchStates.get(root);
+  if (!state) { state = { inFlight: null, last: null, failures: 0 }; fetchStates.set(root, state); }
+  if (state.inFlight) return state.inFlight;
+  if (state.last && now() < state.last.until) return state.last.result;
+  const st = state;
+  const job = (async () => {
+    let result: OpsSelfUpdateActionResult;
+    try {
+      const out = await (deps.runGit ?? runGit)(['fetch', '--quiet', 'origin', 'master'], root);
+      result = out.code === 0
+        ? { ok: true, action: 'fetch', fetchedAt: new Date(now()).toISOString(), reason: null }
+        : failed('Fetch failed');
+    } catch { result = failed('Fetch failed'); }
+    st.failures = result.ok ? 0 : st.failures + 1;
+    st.last = { result, until: now() + (result.ok ? FETCH_FRESH_MS : fetchBackoffMs(st.failures)) };
+    return result;
+  })().finally(() => { st.inFlight = null; });
+  st.inFlight = job;
+  return job;
 }

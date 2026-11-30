@@ -1,5 +1,7 @@
-import { describe, expect, it, vi } from 'vitest';
-import { fetchOrigin, readSelfUpdateStatus, type SelfUpdateDeps } from '../src/core/verse/self-update-status.js';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  FETCH_BACKOFF_MAX_MS, FETCH_FRESH_MS, fetchBackoffMs, fetchOrigin, readSelfUpdateStatus, resetFetchOriginState, type SelfUpdateDeps,
+} from '../src/core/verse/self-update-status.js';
 
 const NOW = Date.parse('2026-10-31T12:00:00Z');
 function fixture(over: SelfUpdateDeps = {}): SelfUpdateDeps {
@@ -14,6 +16,7 @@ function fixture(over: SelfUpdateDeps = {}): SelfUpdateDeps {
 }
 
 describe('self update status', () => {
+  beforeEach(() => resetFetchOriginState());
   it('reports clean and behind with process facts and no paths', async () => {
     const status = await readSelfUpdateStatus(fixture());
     expect(status).toMatchObject({ sourceState: 'healthy', installedVersion: '1.2.3', repoRoot: true,
@@ -84,5 +87,73 @@ describe('self update status', () => {
     }));
     expect(result).toMatchObject({ ok: false, fetchedAt: null });
     expect(JSON.stringify(result)).not.toMatch(/private|remote|fixture/);
+  });
+  describe('fetch coalescing and backoff', () => {
+    it('shares one git fetch between concurrent callers', async () => {
+      let release!: () => void;
+      const gate = new Promise<void>((r) => { release = r; });
+      const runGit = vi.fn(async () => { await gate; return { code: 0, stdout: '' }; });
+      const calls = [1, 2, 3].map(() => fetchOrigin(fixture({ runGit })));
+      release();
+      const results = await Promise.all(calls);
+      expect(runGit).toHaveBeenCalledTimes(1);
+      expect(results.every((r) => r.ok)).toBe(true);
+    });
+    it('keeps repositories independent', async () => {
+      const runGit = vi.fn(async () => ({ code: 0, stdout: '' }));
+      await Promise.all([fetchOrigin(fixture({ runGit, repoRoot: () => '/a' })), fetchOrigin(fixture({ runGit, repoRoot: () => '/b' }))]);
+      expect(runGit).toHaveBeenCalledTimes(2);
+    });
+    it('reuses a fresh success, then fetches again after it expires', async () => {
+      let t = NOW;
+      const runGit = vi.fn(async () => ({ code: 0, stdout: '' }));
+      const deps = fixture({ runGit, now: () => t });
+      await fetchOrigin(deps);
+      t += FETCH_FRESH_MS - 1;
+      await fetchOrigin(deps);
+      expect(runGit).toHaveBeenCalledTimes(1);
+      t += 1;
+      const again = await fetchOrigin(deps);
+      expect(runGit).toHaveBeenCalledTimes(2);
+      expect(again.fetchedAt).toBe(new Date(t).toISOString());
+    });
+    it('backs off after failures with a doubling, capped delay', async () => {
+      let t = NOW;
+      const runGit = vi.fn(async () => ({ code: 1, stdout: '' }));
+      const deps = fixture({ runGit, now: () => t });
+      expect((await fetchOrigin(deps)).ok).toBe(false);
+      expect((await fetchOrigin(deps)).ok).toBe(false); // inside backoff: no new git run
+      expect(runGit).toHaveBeenCalledTimes(1);
+      t += fetchBackoffMs(1);
+      await fetchOrigin(deps);
+      expect(runGit).toHaveBeenCalledTimes(2);
+      t += fetchBackoffMs(2) - 1;
+      await fetchOrigin(deps);
+      expect(runGit).toHaveBeenCalledTimes(2);
+      t += 1;
+      await fetchOrigin(deps);
+      expect(runGit).toHaveBeenCalledTimes(3);
+      expect(fetchBackoffMs(50)).toBe(FETCH_BACKOFF_MAX_MS);
+    });
+    it('recovers after a failure and clears the backoff', async () => {
+      let t = NOW;
+      let code = 1;
+      const runGit = vi.fn(async () => ({ code, stdout: '' }));
+      const deps = fixture({ runGit, now: () => t });
+      await fetchOrigin(deps);
+      code = 0; t += fetchBackoffMs(1);
+      expect((await fetchOrigin(deps)).ok).toBe(true);
+      code = 1; t += FETCH_FRESH_MS;
+      await fetchOrigin(deps);
+      t += fetchBackoffMs(1); // failure count restarted at 1, not 2
+      await fetchOrigin(deps);
+      expect(runGit).toHaveBeenCalledTimes(4);
+    });
+    it('shares one failed attempt between concurrent callers without leaking detail', async () => {
+      const runGit = vi.fn(async () => { throw new Error('/private/path'); });
+      const results = await Promise.all([fetchOrigin(fixture({ runGit })), fetchOrigin(fixture({ runGit }))]);
+      expect(runGit).toHaveBeenCalledTimes(1);
+      expect(JSON.stringify(results)).not.toMatch(/private/);
+    });
   });
 });
