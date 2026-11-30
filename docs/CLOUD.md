@@ -330,15 +330,15 @@ Phantom keeps a backlog of work on itself and can hand items to cloud sessions.
   auto-recovery record — the `claude_recovery` rows
   claudeRecoveryBacklogItems folds from `metrics/jobs.jsonl`, appended
   by the claim loop when `claude_recoveries()` in
-  contrib/mac/launch_precheck.py sees two fresh exit-1 empty claude
-  finishes on distinct attempts inside a day and dispatchd spawns a
-  `<job>-CR1` child carrying the same prompt (until now the one
-  jobs.jsonl lifecycle event with no reader at all: every other event
-  folds somewhere, but the fleet's record that the claude lane kept
-  producing empty exit-1 finishes never became work). A
+  contrib/mac/launch_precheck.py sees two fresh nonzero-exit empty
+  claude finishes on distinct attempts inside a day and dispatchd
+  spawns a `<job>-CR1` child carrying the same prompt (until now the
+  one jobs.jsonl lifecycle event with no reader at all: every other
+  event folds somewhere, but the fleet's record that the claude lane
+  kept producing empty nonzero-exit finishes never became work). A
   recorded-reason cell becomes an item while its distinct parent_job
   count reaches the recurring bar inside the 72-hour window — each
-  counted job already burned two exit-1 empty finishes, so three
+  counted job already burned two nonzero-exit empty finishes, so three
   recoveries stand for six wasted attempts — truncated tails are
   stated as lower bounds, the row's `line`/`source` local path fields
   never reach a prompt, and items emit only for the fleet's own

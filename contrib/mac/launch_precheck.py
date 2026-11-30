@@ -648,10 +648,19 @@ def classify_empty_failure(empty, exit_code, pool_error=None):
 
 
 def claude_recoveries(rows, now):
-    """Two measured exit-1 empties on distinct attempts; never infer from prose.
+    """Two measured nonzero-exit empties on distinct attempts; never infer from prose.
 
-    Unknown/auth/quota failures, clean no-ops, live attempts and published work
-    cannot authorize recovery. A separate attempt id preserves original evidence.
+    RQ-LANERECOVERYQ8: the bar is the worker outcome classifier's own verdict,
+    not a narrower special case. classify_empty calls every nonzero-exit empty
+    finish EMPTY_ERROR — a crashed, killed or timed-out run that produced
+    nothing — while exit 0 stays a legitimate no_diff and a missing exit
+    status stays unknown, so neither authorizes recovery; pool-error rows
+    stay out because the lane's usage/auth backoff owns them. Each receipt
+    preserves the diagnostic classification next to the actual exit code:
+    the recorded failure_reason label when the dispatcher wrote one, else
+    classify_empty_failure's fixed label, so a reroute record never
+    collapses a timeout into an agent crash. A separate attempt id
+    preserves original evidence.
     """
     failures, pending, repos, resolved, seen, starts = {}, set(), {}, set(), set(), {}
     for row in rows:
@@ -674,9 +683,14 @@ def claude_recoveries(rows, now):
             pending.discard(job)
             fresh = at.tzinfo is not None and 0 <= now - at.timestamp() < 86400
         except (KeyError, ValueError, TypeError): fresh = False
+        recorded = row.get('failure_reason')
         if (fresh and row.get('lane') == 'claude' and row.get('empty') is True
-                and type(row.get('exit_code')) is int and row['exit_code'] == 1 and not row.get('pool_error')):
-            evidence = dict(ts=row['ts'], lane='claude', exit_code=1, empty=True, repo=repos.get(job))
+                and classify_empty(row.get('empty'), row.get('exit_code')) == EMPTY_ERROR
+                and not row.get('pool_error')):
+            reason = recorded if isinstance(recorded, str) and recorded.strip() else classify_empty_failure(
+                row.get('empty'), row.get('exit_code'))
+            evidence = dict(ts=row['ts'], lane='claude', exit_code=row['exit_code'], empty=True,
+                            repo=repos.get(job), failure_reason=reason[:64] if reason else None)
             failures[job] = (failures.get(job, []) + [evidence])[-2:]
         else: failures.pop(job, None)
     return {j: ev for j, ev in failures.items() if len(ev) == 2 and j not in pending | resolved

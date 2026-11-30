@@ -3,19 +3,19 @@
  *
  * The dispatcher's claim loop runs launch_precheck.claude_recoveries()
  * over the jobs ledger every tick (contrib/mac/dispatchd.py): a job whose
- * claude lane recorded two fresh exit_code=1, empty=true finishes on
+ * claude lane recorded two fresh nonzero-exit, empty=true finishes on
  * distinct attempts inside a day gets one automatic recovery — a
  * `<job>-CR1` child carrying the same prompt under a new id, requeued
  * until it finishes, publishes or gives up. Each spawn appends exactly
  * one `claude_recovery` row to metrics/jobs.jsonl: parent_job, the child
  * job id, the recorded reason, the bounded evidence receipts
- * (ts/lane/exit_code/empty/repo) and the spawn timestamp; the live
- * done flags live in queue/claude-recoveries.json beside it.
+ * (ts/lane/exit_code/empty/repo/failure_reason) and the spawn timestamp;
+ * the live done flags live in queue/claude-recoveries.json beside it.
  *
  * Until now that row had no reader at all — not the router outcome
  * fold, not outcome learning, not any backlog source — so the fleet's
- * own record that the claude lane kept producing exit-1 empty finishes
- * never became work. Every other jobs.jsonl event folds somewhere
+ * own record that the claude lane kept producing nonzero-exit empty
+ * finishes never became work. Every other jobs.jsonl event folds somewhere
  * (skip gates into the outcome fold and precheck feeds, backoff holds
  * into friction and incident-gate, concurrency sheds into friction,
  * launch deaths into lost-launches); claude_recovery was the one
@@ -39,7 +39,7 @@
  *  - Recurring means recorded across distinct jobs. A cell emits only
  *    at CLAUDE_RECOVERY_RECURRING distinct parent_job ids inside the
  *    window, so one unlucky job never queues a session; each recovery
- *    already required two recorded exit-1 empty finishes, so the bar
+ *    already required two recorded nonzero-exit empty finishes, so the bar
  *    stands for at least six wasted claude attempts.
  *  - The recovery machinery is pinned ops machinery.
  *    contrib/mac/launch_precheck.py and dispatchd.py are
@@ -83,7 +83,7 @@ const CLAUDE_RECOVERY_ITEM_HARD_MAX = 25;
  * The recurring bar: distinct parent jobs auto-recovered inside the
  * window before the cell counts as recurring — the fleet's
  * RECURRING_FAILURES convention the sibling feeds apply. Each counted
- * job already burned two exit-1 empty claude finishes, so three
+ * job already burned two nonzero-exit empty claude finishes, so three
  * recoveries stand for six wasted attempts.
  */
 export const CLAUDE_RECOVERY_RECURRING = 3;
@@ -139,7 +139,8 @@ export interface ClaudeRecoveryTally {
 
 /** One recorded-reason cell: the auto-recoveries the ledger wrote inside the window. */
 export interface ClaudeRecoveryCell {
-  /** Sanitized recorded reason ('claude_exit_1_empty_repeated' today), or 'unrecorded reason'. */
+  /** Sanitized recorded reason ('claude_exit_1_empty_repeated' or
+   * 'claude_nonzero_empty_repeated' today), or 'unrecorded reason'. */
   reason: string;
   /** Distinct parent_job ids inside the window — the recurring count. */
   count: number;
@@ -290,7 +291,7 @@ export function foldClaudeRecoveryCells(text: string, nowMs: number, windowMs: n
 const NO_CHANGE = 'If the window has rolled forward, the recoveries were a one-off burst whose -CR1 children all landed, or the cause is owner-only or pinned ops machinery (credentials, billing, host state, the Security-reviewed launch_precheck.py/dispatchd.py files under contrib/mac and ~/.ashlr-runs/bin) — report no-change and name the evidence.';
 
 /** The evidence pointers every prompt shares; the pinned boundary and the folding commands are named so the session can reproduce the fold. */
-const EVIDENCE = 'The evidence is metrics/jobs.jsonl under the fleet runs directory (~/.ashlr-runs or $ASHLR_RUNS_DIR): the dispatchd claim loop appends exactly one claude_recovery row per auto-recovery spawn — parent_job, the -CR1 child job id, the recorded reason, the bounded evidence receipts (ts/lane/exit_code/empty/repo) and the spawn timestamp; the live done flags live in queue/claude-recoveries.json beside it. The detector is claude_recoveries() in contrib/mac/launch_precheck.py invoked from contrib/mac/dispatchd.py — pinned, Security-reviewed ops machinery agents never edit live. Whether the -CR1 children themselves merge, churn or die is recorded on their own jobs.jsonl rows under the child job id.';
+const EVIDENCE = 'The evidence is metrics/jobs.jsonl under the fleet runs directory (~/.ashlr-runs or $ASHLR_RUNS_DIR): the dispatchd claim loop appends exactly one claude_recovery row per auto-recovery spawn — parent_job, the -CR1 child job id, the recorded reason, the bounded evidence receipts (ts/lane/exit_code/empty/repo/failure_reason, the classifier\'s own label per attempt) and the spawn timestamp; the live done flags live in queue/claude-recoveries.json beside it. The detector is claude_recoveries() in contrib/mac/launch_precheck.py invoked from contrib/mac/dispatchd.py — pinned, Security-reviewed ops machinery agents never edit live. It reroutes on the worker outcome classifier\'s EMPTY_ERROR verdict, so any repeated nonzero-exit empty pair counts; an exit-1 pair records its own reason and any other pair records claude_nonzero_empty_repeated. Whether the -CR1 children themselves merge, churn or die is recorded on their own jobs.jsonl rows under the child job id.';
 
 function tallyText(tallies: readonly ClaudeRecoveryTally[]): string {
   return tallies.map((t) => `'${t.text}' ×${t.count}`).join(', ');
@@ -319,12 +320,12 @@ function recoveryPrompt(cell: ClaudeRecoveryCell, truncated: boolean): string {
   return [
     `Phantom's dispatcher keeps auto-recovering Claude jobs — ${cell.count} distinct job(s) spawned a -CR1 recovery child inside the window (${cell.rows} recorded claude_recovery row(s), reason '${cell.reason}'), the self-improvement work this backlog exists for.`,
     '',
-    `Each claude_recovery row is dispatchd's own verdict: claude_recoveries() saw two fresh exit_code=1, empty=true claude finishes on distinct attempts for one job and spawned a <job>-CR1 child carrying the same prompt under a new id — every spawn means at least two claude runs burned a launch slot and produced no diff.${repoText(cell)}${parentsText(cell)}${childrenText(cell)}${seenText(cell)}`,
+    `Each claude_recovery row is dispatchd's own verdict: claude_recoveries() saw two fresh nonzero-exit, empty=true claude finishes on distinct attempts for one job and spawned a <job>-CR1 child carrying the same prompt under a new id — every spawn means at least two claude runs burned a launch slot and produced no diff.${repoText(cell)}${parentsText(cell)}${childrenText(cell)}${seenText(cell)}`,
     '',
     EVIDENCE,
     '',
     ...(truncated ? ['The jobs-ledger read is a bounded newest-bytes tail, so these counts are a lower bound — older recoveries may exist beyond the retained window.', ''] : []),
-    `A recovery spawn means the claude lane produced repeated exit-1 empty finishes for the same job inside a day — wasted launch slots and delayed work, and a fleet that keeps needing them is either hitting a lane or model regression, a prompt or job-spec defect, or infra churn the recovery is papering over. Find which side owns the cause: whether the recorded exit-1-empty finishes cluster on one repo or job shape (the repository tallies above), whether the -CR1 children succeed or churn the same way (their own finish/outcome rows under the child job ids), and whether this repository's lane placement, job specs, detectors or docs should respond — for example recording the parent→child recovery link where outcome readers can see it, or flagging repeated exit-1-empty claude finishes earlier than the two-finish bar. If the recoveries were a one-off burst, the children all landed, or the cause is pinned ops machinery, host state or owner-only — report no-change and name the evidence. ${NO_CHANGE}`,
+    `A recovery spawn means the claude lane produced repeated nonzero-exit empty finishes for the same job inside a day — wasted launch slots and delayed work, and a fleet that keeps needing them is either hitting a lane or model regression, a prompt or job-spec defect, or infra churn the recovery is papering over. Find which side owns the cause: whether the recorded nonzero-exit empty finishes cluster on one repo or job shape (the repository tallies above), whether the -CR1 children succeed or churn the same way (their own finish/outcome rows under the child job ids), and whether this repository's lane placement, job specs, detectors or docs should respond — for example recording the parent→child recovery link where outcome readers can see it, or flagging repeated nonzero-empty claude finishes earlier than the two-finish bar. If the recoveries were a one-off burst, the children all landed, or the cause is pinned ops machinery, host state or owner-only — report no-change and name the evidence. ${NO_CHANGE}`,
   ].join('\n');
 }
 

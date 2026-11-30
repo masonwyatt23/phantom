@@ -18,16 +18,21 @@ const ago = (hours: number): string => new Date(NOW - hours * HOUR).toISOString(
 
 /** A claude_recovery row in the producer's exact shape (dispatchd metric() adds ts). */
 const recoveryRow = (parent: string, hoursAgo: number, opts: {
-  reason?: string; repo?: string | null; child?: string | null; extra?: Record<string, unknown>;
+  reason?: string; repo?: string | null; child?: string | null; exitCodes?: readonly [number, number];
+  failureReason?: string; extra?: Record<string, unknown>;
 } = {}): string => J({
   event: 'claude_recovery',
   parent_job: parent,
   job: opts.child === undefined ? `${parent}-CR1` : opts.child,
   reason: opts.reason ?? 'claude_exit_1_empty_repeated',
-  evidence: [
-    { ts: ago(hoursAgo + 1), lane: 'claude', exit_code: 1, empty: true, repo: opts.repo === undefined ? 'phantom' : opts.repo },
-    { ts: ago(hoursAgo), lane: 'claude', exit_code: 1, empty: true, repo: opts.repo === undefined ? 'phantom' : opts.repo },
-  ],
+  evidence: ([1, 0] as const).map((offset, index) => ({
+    ts: ago(hoursAgo + offset),
+    lane: 'claude',
+    exit_code: opts.exitCodes?.[index] ?? 1,
+    empty: true,
+    repo: opts.repo === undefined ? 'phantom' : opts.repo,
+    ...(opts.failureReason === undefined ? {} : { failure_reason: opts.failureReason }),
+  })),
   done: false,
   source: `/runs/prompts/${parent}.md`,
   line: `${parent}-CR1\tphantom\tclaude\twork\t/runs/prompts/${parent}-CR1.md\t{}`,

@@ -1940,8 +1940,15 @@ for parent, evidence in claude_recoveries(JOBS_RAW, NOW).items():
     spec['exclusive'] = True
     source = f[4]
     f[0], f[4] = child, Q + '/prompts/' + child + '.md'
+    # RQ-LANERECOVERYQ8: the detector takes any repeated nonzero-exit empty pair, so the
+    # row reason stays a fixed diagnostic label that stays truthful for every code it
+    # accepts — the observed exit-1 pair keeps its recorded name, any other pair (crash,
+    # kill or timeout) reads as itself. The per-attempt receipts keep the classifier's
+    # own failure_reason labels either way; neither ever copies log text.
+    reason = ('claude_exit_1_empty_repeated' if [e.get('exit_code') for e in evidence] == [1, 1]
+              else 'claude_nonzero_empty_repeated')
     recoveries[parent] = dict(job=child, line='\t'.join(f[:5] + [json.dumps(spec)]),
-                              reason='claude_exit_1_empty_repeated', evidence=evidence, done=False, source=source)
+                              reason=reason, evidence=evidence, done=False, source=source)
     jsave(recovery_path, recoveries)
     metric(dict(event='claude_recovery', parent_job=parent, **recoveries[parent]))
 finished = {r.get('job') for r in JOBS_RAW if r.get('event') == 'finish'}

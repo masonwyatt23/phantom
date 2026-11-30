@@ -90,10 +90,10 @@
  *     as unresolved attempts that never count;
  *   - the jobs ledger's claude_recovery rows: the dispatcher's own
  *     auto-recovery record, appended when claude_recoveries() sees two
- *     fresh exit-1 empty claude finishes on distinct attempts and spawns
+ *     fresh nonzero-exit empty claude finishes on distinct attempts and spawns
  *     a -CR1 child (claudeRecoveryBacklogItems below) — the one
  *     jobs.jsonl lifecycle event no reader folded, so a claude lane
- *     that keeps churning empty exit-1 finishes never became work;
+ *     that keeps churning empty nonzero-exit finishes never became work;
  *   - the swapout-rate ledger's recurring memory evidence: the per-sample
  *     free_pct/swap_gb/swapouts_per_min rows the daemon's swapout-sync
  *     job folds from memstat.json into metrics/swapout-rate.jsonl —
@@ -1328,11 +1328,12 @@ export async function discoverBacklog(repo: string, deps: DiscoverDeps = {}): Pr
 
   // Claude-recovery ledger: the dispatcher's own auto-recovery record —
   // the claude_recovery rows it appends to metrics/jobs.jsonl when
-  // claude_recoveries() sees two fresh exit-1 empty finishes on distinct
-  // attempts and spawns a -CR1 child — becomes backlog items too. Until
-  // now the row had no reader at all: every other jobs.jsonl lifecycle
-  // event folds somewhere, but the fleet's record that the claude lane
-  // kept producing empty exit-1 finishes never became work. A
+  // claude_recoveries() sees two fresh nonzero-exit empty finishes on
+  // distinct attempts and spawns a -CR1 child — becomes backlog items
+  // too. Until now the row had no reader at all: every other jobs.jsonl
+  // lifecycle event folds somewhere, but the fleet's record that the
+  // claude lane kept producing empty nonzero-exit finishes never became
+  // work. A
   // recorded-reason cell emits only at the recurring bar of distinct
   // parent jobs inside the window, truncated tails are stated as lower
   // bounds, and only the fleet's own repository inherits the items
