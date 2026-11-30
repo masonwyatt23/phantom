@@ -1,4 +1,5 @@
 /** Bounded, read-only branch containment evidence against a freshly fetched base. */
+import { coalesceFetch, fetchKey } from './git-fetch-coalesce.js';
 import { defaultGitRunner, type GitRunner } from '../verse/git-ops.js';
 
 export type BranchEvidence =
@@ -12,8 +13,11 @@ export async function gitOnlyLanded(options: { repoDir?: string; git?: GitRunner
   // FETCH_HEAD identifies the exact fetched commit without changing the worktree or remote refs.
   const shallow = await git(['rev-parse', '--is-shallow-repository']);
   if (shallow.code !== 0 || shallow.stdout.trim() !== 'false') return { state: 'unknown', reason: 'history unavailable' };
-  const refreshed = await git(['fetch', '--no-tags', 'origin', 'master']);
-  if (refreshed.code !== 0) return { state: 'unknown', reason: 'base refresh failed' };
+  // Overlapping sweeps of one repository share a single fetch; waiting is bounded.
+  const fetchArgs = ['fetch', '--no-tags', 'origin', 'master'];
+  const refreshed = await coalesceFetch(fetchKey(options.repoDir ?? process.cwd(), fetchArgs), () => git(fetchArgs))
+    .catch(() => null);
+  if (!refreshed || refreshed.code !== 0) return { state: 'unknown', reason: 'base refresh failed' };
   const base = await git(['rev-parse', '--verify', 'FETCH_HEAD^{commit}']);
   const sha = base.stdout.trim();
   if (base.code !== 0 || !/^[a-f0-9]{40,64}$/i.test(sha)) return { state: 'unknown', reason: 'base unavailable' };
