@@ -72,7 +72,9 @@ const cleanGit = (over: Partial<WtCensusGit> = {}): WtCensusGit => ({
 
 /** A fully-readable fake host: healthy jobs/status/keep/run/ps/pins unless
  * overridden. Mirrors the wt-audit suite's fake plus .git file content. */
-const healthyDeps = (spec: FakeSpec, options: FakeOptions = {}): WtCensusDeps => {
+const healthyDeps = (spec: FakeSpec, options: FakeOptions = {}): WtCensusDeps & {
+  readWorktreeProcesses: () => Promise<{ argv: string; cwd: string }>;
+} => {
   const {
     rows = [], psText = 'node dispatchd.py --tick\n', pins = { paths: [], valid: true },
     bytes = 1e9, dirty = false, commitMs = NOW - 50 * HOUR, ...rest
@@ -108,6 +110,7 @@ const healthyDeps = (spec: FakeSpec, options: FakeOptions = {}): WtCensusDeps =>
     }),
     readJobs: async () => ({ state: 'healthy', text: jobsText(rows) }),
     ps: () => psText,
+    readWorktreeProcesses: async () => ({ argv: psText ?? '', cwd: '' }),
     readPins: () => pins,
     measure: () => ({ bytes, complete: true }),
     git: cleanGit({ dirty: async () => dirty, lastCommitMs: async () => commitMs }),
@@ -227,6 +230,47 @@ describe('readWtCensus', () => {
     const reordered = { ...deps, fs: { ...deps.fs!, entries: async (path: string) => (await deps.fs!.entries(path))?.reverse() ?? null } };
     expect(JSON.stringify(await readFleetDiskAttribution(reordered))).toBe(JSON.stringify(report));
     expect(formatFleetDiskAttribution(report).join('\n')).toContain('Largest safe cleanup candidates: 3');
+    expect(formatFleetDiskAttribution(report).join('\n')).toContain('repo phantom, pool devin');
+  });
+
+  it.each(['active', 'unknown', 'merged'])('retains duplicate job copies with an %s sibling and does not guess artifact ownership', async sibling => {
+    const duplicate = { ...spec,
+      dirs: { ...spec.dirs, [RUNS_WT]: ['RQ-MERGED'] },
+      files: { ...spec.files, [`${RUNS_WT}/RQ-MERGED/.git`]: gitText('RQ-MERGED', 'locus') } };
+    const deps = healthyDeps(duplicate, { rows,
+      psText: sibling === 'active' ? `node worker ${RUNS_WT}/RQ-MERGED` : '',
+      git: cleanGit({ dirty: async path => path.endsWith('RQ-DIRTY') ? true
+        : sibling === 'unknown' && path.startsWith(RUNS_WT) ? null : false }) });
+    const report = await readFleetDiskAttribution({ ...deps, artifactBytes: async () => 123 });
+    expect(report.entries.filter(e => e.job === 'RQ-MERGED')).toHaveLength(4);
+    expect(report.entries.filter(e => e.job === 'RQ-MERGED').every(e => e.cleanup === 'retain')).toBe(true);
+    expect(report.entries.filter(e => e.job === 'RQ-MERGED' && e.kind === 'job-artifact')
+      .every(e => e.repo === null && e.pool === null)).toBe(true);
+    expect(report.cleanupCandidates.map(e => e.job)).toEqual(['RQ-PUB']);
+  });
+
+  it('retains known clean trees when the sibling root or repository owner is unknown', async () => {
+    const deps = healthyDeps(spec, { rows });
+    const unread = await readFleetDiskAttribution({ ...deps, fs: { ...deps.fs!,
+      dirs: async path => path === RUNS_WT ? null : deps.fs!.dirs(path) } });
+    expect(unread.cleanupCandidates).toEqual([]);
+    expect(unread.entries.find(e => e.job === 'RQ-MERGED')?.reason).toContain('worktree-roots-unreadable');
+    const ownerless = await readFleetDiskAttribution({ ...deps, fs: { ...deps.fs!,
+      text: async path => path === `${WT}/RQ-MERGED/.git` ? null : deps.fs!.text(path) } });
+    expect(ownerless.entries.find(e => e.job === 'RQ-MERGED')).toMatchObject({ cleanup: 'retain', repo: null,
+      reason: expect.stringContaining('owner-unknown') });
+  });
+
+  it.each(['cwd', 'unavailable', 'failed'])('retains merged clean work when activity is %s', async state => {
+    const report = await readFleetDiskAttribution({ ...healthyDeps(spec, { rows }),
+      readWorktreeProcesses: async () => {
+        if (state === 'failed') throw new Error('process read failed');
+        return state === 'unavailable' ? null : { argv: 'node worker', cwd: `p42\nn${WT}/RQ-MERGED/src\n` };
+      } });
+    expect(report.entries.find(e => e.job === 'RQ-MERGED')).toMatchObject({ cleanup: 'retain',
+      reason: expect.stringContaining(state === 'cwd' ? 'live-process' : 'activity-unknown') });
+    expect(report.sources.activity).toBe(state === 'cwd' ? 'healthy' : 'unavailable');
+    if (state !== 'cwd') expect(report.cleanupCandidates).toEqual([]);
   });
 
   it('reports missing paths and partial measurements as unknown, never as safe zero-byte cleanup', async () => {

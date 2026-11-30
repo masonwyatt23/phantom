@@ -235,6 +235,11 @@ checks; job logs, publish results, prompts and notes are measured by metadata
 only and retained as evidence. Active, dirty, protected and uncertain trees
 are never candidates. This command deletes nothing. Roots honor `ASHLR_WT_DIR`
 and `ASHLR_RUNS_DIR`; size walks and git probes have shared two-second budgets.
+Each candidate shows its owning job, repository and pool (an unknown pool stays
+`null`). Both worktree roots must be readable, and duplicate job folders or an
+unknown repository owner stay retained. A shared activity check also protects
+process working directories, queued jobs and leases; unavailable activity
+evidence keeps every worktree. Ambiguous artifact ownership stays `null`.
 
 ## Merge queue age from a snapshot
 
