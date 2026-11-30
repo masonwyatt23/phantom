@@ -1,15 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import { join } from 'node:path';
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import {
   classifyWorktree,
   cmdDisk,
   formatDiskReport,
   parseJobLedger,
+  poolFromBase,
   readDiskReport,
   type DiskDeps,
 } from '../src/cli/disk.js';
+import type { StorageCacheEntry } from '../src/core/fleet/storage-accounting.js';
 
 const NOW = Date.parse('2026-10-02T12:00:00Z');
 const FIXTURE = join(__dirname, 'fixtures', 'disk');
@@ -60,6 +62,8 @@ const base = (extra: DiskDeps = {}): DiskDeps => ({
     '/tmp-root/vwt-aa11bb': 400_000_000,
     '/tmp-root/mwt-22cc33': 200_000_000,
   }),
+  readText: () => null,
+  readCaches: () => [],
   readJobs: healthyJobs(),
   readPins: () => ({ paths: ['/wt/RQ-KEPT-C'], valid: true }),
   kept: (dir: string) => dir === '/wt/RQ-KEPT-C',
@@ -127,6 +131,19 @@ describe('classifyWorktree', () => {
   });
 });
 
+describe('poolFromBase', () => {
+  it('reads the pool only for the tree the marker names', () => {
+    expect(poolFromBase('deadbeef main /wt/RQ-A devin\n', '/wt/RQ-A')).toBe('devin');
+    expect(poolFromBase('deadbeef main /wt/RQ-A devin', '/wt/RQ-A/')).toBe('devin');
+    // A reused job name never inherits another tree's evidence.
+    expect(poolFromBase('deadbeef main /wt/RQ-B devin', '/wt/RQ-A')).toBeNull();
+    expect(poolFromBase('deadbeef main wt/RQ-A devin', '/wt/RQ-A')).toBeNull();
+    expect(poolFromBase('deadbeef main /wt/RQ-A', '/wt/RQ-A')).toBeNull();
+    expect(poolFromBase('deadbeef main /wt/RQ-A 9bad', '/wt/RQ-A')).toBeNull();
+    expect(poolFromBase('', '/wt/RQ-A')).toBeNull();
+  });
+});
+
 describe('readDiskReport', () => {
   it('marks merged and empty worktrees over an hour old reclaimable, never open, new, none or pinned', async () => {
     const r = await readDiskReport(base());
@@ -181,6 +198,66 @@ describe('readDiskReport', () => {
     const r = await readDiskReport(base());
     expect(r.quarantine).toEqual({ bytes: 2_000_000_000, dirs: 1, complete: true });
     expect(r.temp).toEqual({ bytes: 600_000_000, dirs: 2, complete: true });
+  });
+
+  it('carries pool and repo ownership per worktree and groups by pool', async () => {
+    const r = await readDiskReport(base({
+      readText: async path => {
+        const map: Record<string, string> = {
+          '/runs/RQ-MERGED-A.base': 'deadbeef main /wt/RQ-MERGED-A devin\n',
+          '/wt/RQ-MERGED-A/.git': `gitdir: /Users/x/Projects/phantom/.git/worktrees/RQ-MERGED-A\n`,
+          '/runs/RQ-OPEN-B.base': 'deadbeef main /wt/RQ-OTHER devin\n',
+          '/runs/RQ-EMPTY-E.base': 'deadbeef main /runs/wt/RQ-EMPTY-E work\n',
+          '/runs/wt/RQ-EMPTY-E/.git': `gitdir: /Users/x/Projects/phantom/.git/worktrees/RQ-EMPTY-E\n`,
+        };
+        return map[path] ?? null;
+      },
+    }));
+    const byName = new Map([...(r.worktrees ?? []), ...(r.runsWorktrees ?? [])].map(e => [e.name, e]));
+    expect(byName.get('RQ-MERGED-A')).toMatchObject({ pool: 'devin', repo: 'phantom', reclaimable: true });
+    expect(byName.get('RQ-OPEN-B')).toMatchObject({ pool: null, repo: null, reclaimable: false });
+    expect(byName.get('RQ-EMPTY-E')).toMatchObject({ pool: 'work', repo: 'phantom', reclaimable: true });
+    // Biggest group first; a worktree with no .base evidence lands in the null pool.
+    expect(r.owners).toEqual([
+      { pool: null, worktrees: 3, bytes: 6_200_000_000, reclaimable: 0, reclaimableBytes: 0 },
+      { pool: 'devin', worktrees: 1, bytes: 3_000_000_000, reclaimable: 1, reclaimableBytes: 3_000_000_000 },
+      { pool: 'work', worktrees: 1, bytes: 500_000_000, reclaimable: 1, reclaimableBytes: 500_000_000 },
+    ]);
+  });
+
+  it('reports injected caches with reclaim totals and keeps the report complete', async () => {
+    const caches: StorageCacheEntry[] = [
+      { kind: 'model-cache', name: 'huggingface model cache', path: '/home/.cache/huggingface', owner: null,
+        bytes: 42_000_000_000, complete: true, reclaimable: false, reclaimableBytes: 0, newestAgeDays: null,
+        reason: 'protected model cache, never auto-reclaimed', protected: true },
+      { kind: 'bridge-targets', name: 'phantom build output', path: '/runs/repos/phantom/target', owner: 'phantom',
+        bytes: 4_000_000_000, complete: true, reclaimable: true, reclaimableBytes: 4_000_000_000, newestAgeDays: 45,
+        reason: 'build output quiet 45 days', protected: false },
+      { kind: 'agent-sessions', name: 'zai session store', path: '/home/.ashlr/native-profiles/zai/native-state', owner: 'zai',
+        bytes: 1_000_000_000, complete: false, reclaimable: false, reclaimableBytes: 300_000_000, newestAgeDays: 2,
+        reason: 'size scan incomplete', protected: false },
+    ];
+    const r = await readDiskReport(base({ readCaches: () => caches }));
+    expect(r.caches).toEqual(caches);
+    expect(r.totals.caches).toEqual({
+      count: 3, bytes: 47_000_000_000, complete: false, reclaimable: 1, reclaimableBytes: 4_300_000_000,
+    });
+    // One incomplete cache size keeps the whole report from claiming exactness.
+    expect(r.totals.complete).toBe(false);
+    const text = formatDiskReport(r).join('\n');
+    expect(text).toContain('caches: at least 47 GB across 3 roots — 4.3 GB safe to reclaim');
+    expect(text).toContain('phantom build output: 4 GB — build output quiet 45 days — safe to clean up');
+    expect(text).toContain('zai session store: 1 GB measured so far — size scan incomplete — kept (0.3 GB past its reclaim age)');
+    expect(text).toContain('huggingface model cache: 42 GB — protected model cache, never auto-reclaimed');
+    expect(text).toContain('reclaim them with: phm disk-maint --only bridge-targets --apply');
+  });
+
+  it('prints a caches-unknown line when the cache scan fails, never an empty report', async () => {
+    const r = await readDiskReport(base({ readCaches: () => { throw new Error('scan failed'); } }));
+    expect(r.caches).toBeNull();
+    expect(r.totals.caches).toEqual({ count: 0, bytes: 0, complete: false, reclaimable: 0, reclaimableBytes: 0 });
+    expect(r.totals.complete).toBe(false);
+    expect(formatDiskReport(r).join('\n')).toContain('caches: unknown (scan failed)');
   });
 });
 
