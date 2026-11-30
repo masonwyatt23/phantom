@@ -9,7 +9,8 @@
  *   agent-sessions  ~/.ashlr/native-profiles/<lane>/native-state session
  *                   stores (Codex rollouts, Claude projects, Grok sessions).
  *   ashlr-logs      ~/.ashlr log roots the steward quota does not cover:
- *                   agent-logs, crashes, run-streams, session-history and
+ *                   agent-actions and audit day ledgers (gzip 120d, delete
+ *                   400d), agent-logs, crashes, run-streams, session-history and
  *                   the root-level *.log* files.
  *   recovery-dirs   stale `*-recovery-*` native-profile copies, backup-drill
  *                   and cortex-bridge dirs, and root-level *.bak* files.
@@ -109,6 +110,9 @@ export interface MaintPolicy {
   hubClaudeDays: number;
   bridgeTargetDays: number;
   rotateBytes: number;
+  /** Day-partitioned evidence ledgers (agent-actions, audit): gzip, then delete. */
+  ledgerCompressDays: number;
+  ledgerDeleteDays: number;
 }
 
 export const DEFAULT_POLICY: MaintPolicy = {
@@ -127,6 +131,10 @@ export const DEFAULT_POLICY: MaintPolicy = {
   hubClaudeDays: 30,
   bridgeTargetDays: 30,
   rotateBytes: 50 * 1e6,
+  // Readers cap a window at 366 daily files, so nothing newer than a year is
+  // ever deleted; gzip after 120 days keeps recent history readable as-is.
+  ledgerCompressDays: 120,
+  ledgerDeleteDays: 400,
 };
 
 export interface DiskMaintPlan {
@@ -140,6 +148,8 @@ export interface DiskMaintPlan {
   jobsSource: Source;
   classes: MaintClassPlan[];
   totals: { candidates: number; bytes: number; complete: boolean };
+  /** The biggest planned candidates across all enabled classes, largest first. */
+  largest: (MaintCandidate & { class: MaintClassId })[];
   reclaimAdvice: ReclaimAdvice;
   /** Paths the protect-list refused during the scan - evidence, not errors. */
   refused: { path: string; reason: string }[];
@@ -443,6 +453,10 @@ function scanAgentSessions(ctx: ScanCtx): MaintCandidate[] {
   return out;
 }
 
+const LARGEST_LIMIT = 10;
+/** Day-partitioned ledgers: `YYYY-MM-DD.jsonl[.gz]`, appended only on the day. */
+const LEDGER_DIRS = ['agent-actions', 'audit'];
+const LEDGER_DAY = /^\d{4}-\d{2}-\d{2}\.jsonl(\.gz)?$/;
 const ASHLR_LOG_DIRS = ['agent-logs', 'crashes', 'run-streams', 'session-history', 'test-watch-sessions'];
 const ROOT_LOG = /^[\w.-]+\.log(\.\d+)?$|^[\w.-]+launchd\.(out|err)\.log$/;
 
@@ -453,6 +467,16 @@ function scanAshlrLogs(ctx: ScanCtx): MaintCandidate[] {
     const { files } = walkFiles(join(ctx.roots.ashlrDir, dir), ctx);
     for (const row of files) {
       const c = aged(ctx, row, p.compressAfterDays, p.deleteAfterDays, 'ashlr log');
+      if (c) out.push(c);
+    }
+  }
+  for (const dir of LEDGER_DIRS) {
+    for (const f of children(join(ctx.roots.ashlrDir, dir), ctx, 'file').filter(f => LEDGER_DAY.test(f.name))) {
+      const row = { path: join(ctx.roots.ashlrDir, dir, f.name), bytes: f.bytes, mtimeMs: f.mtimeMs };
+      // An already-gzipped day only ever ages out; it is never compressed twice.
+      const c = f.name.endsWith('.gz')
+        ? aged(ctx, row, p.ledgerDeleteDays, p.ledgerDeleteDays, `${dir} ledger archive`)
+        : aged(ctx, row, p.ledgerCompressDays, p.ledgerDeleteDays, `${dir} ledger day`);
       if (c) out.push(c);
     }
   }
@@ -784,6 +808,8 @@ export async function planDiskMaint(deps: MaintDeps = {}): Promise<DiskMaintPlan
       bytes: all.reduce((s, c) => s + c.bytes, 0),
       complete: classes.every(c => c.complete),
     },
+    largest: classes.flatMap(c => c.candidates.map(cand => ({ ...cand, class: c.id })))
+      .sort((a, b) => b.bytes - a.bytes || a.path.localeCompare(b.path)).slice(0, LARGEST_LIMIT),
     reclaimAdvice: reclaimAdvice(classes, freeBytes, completedJobs !== null),
     refused: ctx.refused,
   };

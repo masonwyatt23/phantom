@@ -31,7 +31,9 @@ and the apply report's `freedBytes` attribute every byte to one of:
 - `agent-sessions`: `~/.ashlr/native-profiles/*/native-state` session stores
   (Codex rollouts, Claude projects, Grok sessions) under `sessions`, `logs`,
   `history` and friends: compress at 14 days, delete at 60.
-- `ashlr-logs`: `~/.ashlr/agent-logs`, `crashes`, `run-streams`,
+- `ashlr-logs`: the `~/.ashlr/agent-actions` and `~/.ashlr/audit` daily
+  ledgers (`YYYY-MM-DD.jsonl`: gzipped at 120 days, deleted at 400, past the
+  366-file read window; today's file is never touched), `~/.ashlr/agent-logs`, `crashes`, `run-streams`,
   `session-history`, `test-watch-sessions` and root-level `*.log*` files.
 - `recovery-dirs`: `*-recovery-*` native-profile copies, `*-backup-drill-*`
   and `*-bridge-*` dirs, and root-level `*.bak*` files older than 30 days.

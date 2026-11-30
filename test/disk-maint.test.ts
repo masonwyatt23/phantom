@@ -194,6 +194,34 @@ describe('agent-sessions class', () => {
 });
 
 describe('ashlr-logs class', () => {
+  it('bounds the day-partitioned ledgers: gzip at 120d, delete at 400d, today untouched', async () => {
+    const today = file('.ashlr/agent-actions/2026-11-01.jsonl', 4096, 0);
+    const recent = file('.ashlr/audit/2026-08-01.jsonl', 4096, 92);
+    const mid = file('.ashlr/agent-actions/2026-06-26.jsonl', 8192, 128);
+    const old = file('.ashlr/audit/2025-09-01.jsonl', 2048, 426);
+    const oldGz = file('.ashlr/audit/2025-08-01.jsonl.gz', 512, 456);
+    const midGz = file('.ashlr/audit/2026-06-01.jsonl.gz', 512, 150);
+    const other = file('.ashlr/audit/notes.txt', 512, 500);
+    const { cls } = await classPlan('ashlr-logs');
+    const byPath = new Map(cls.candidates.map(c => [c.path, c.action]));
+    expect(byPath.get(mid)).toBe('compress-file');
+    expect(byPath.get(old)).toBe('delete-file');
+    expect(byPath.get(oldGz)).toBe('delete-file');
+    for (const keep of [today, recent, midGz, other]) expect(byPath.has(keep)).toBe(false);
+  });
+
+  it('lists the largest eligible items first and reclaims them on apply', async () => {
+    const big = file('.ashlr/agent-actions/2026-06-01.jsonl', 64 * 1024, 150);
+    const small = file('.ashlr/audit/2026-06-02.jsonl', 1024, 150);
+    const plan = await planDiskMaint({ ...baseDeps(), only: new Set(['ashlr-logs'] as const) });
+    expect(plan.largest.map(c => c.path)).toEqual([big, small]);
+    expect(plan.largest[0]!.class).toBe('ashlr-logs');
+    const applied = await applyDiskMaint(plan, { roots });
+    expect(existsSync(big)).toBe(false);
+    expect(existsSync(`${big}.gz`)).toBe(true);
+    expect(applied.totals.freedBytes).toBeGreaterThan(60 * 1024);
+  });
+
   it('skips symlinks and .keep markers inside scanned roots', async () => {
     const real = file('.ashlr/agent-logs/real.jsonl', 2048, 60);
     symlinkSync(real, join(home, '.ashlr/agent-logs/linked.jsonl'));
@@ -590,7 +618,7 @@ describe('apply', () => {
 
   it('refuses a file that changed since the plan ran', async () => {
     const f = file('.ashlr/agent-logs/changing.jsonl', 2048, 60);
-    const plan = await planDiskMaint(baseDeps({ only: new Set(['ashlr-logs']) }));
+    const plan = await planDiskMaint({ ...baseDeps(), only: new Set(['ashlr-logs'] as const) });
     writeFileSync(f, Buffer.alloc(4096, 9)); // changed after planning
     const applied = await applyDiskMaint(plan, { roots });
     expect(existsSync(f)).toBe(true);

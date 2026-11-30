@@ -119,6 +119,10 @@ export function formatDiskMaint(plan: DiskMaintPlan, applied?: Awaited<ReturnTyp
       else lines.push(`  refused: ${r.path} - ${r.detail ?? 'protected'}`);
     }
   }
+  if (!applied && plan.largest.length) {
+    lines.push('largest eligible:');
+    for (const c of plan.largest.slice(0, 5)) lines.push(`  ${gb(c.bytes)} ${c.class} ${c.action} ${c.path}`);
+  }
   if (plan.refused.length) lines.push(`protect-list refusals during scan: ${plan.refused.length}`);
   if (applied) lines.push(`freed: ${gb(applied.totals.freedBytes)} total${applied.totals.failures ? ` (${applied.totals.failures} failures)` : ''}`);
   else {
