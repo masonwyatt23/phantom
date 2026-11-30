@@ -65,7 +65,7 @@ import {
 } from '../fleet/local-store-lock.js';
 
 const GIT_TIMEOUT = 30_000;
-const TEMP_WORKTREE_NAME = /^(vwt|mwt|mergewt|wt)-[0-9a-f]+$/;
+export const TEMP_WORKTREE_NAME = /^(vwt|mwt|mergewt|wt)-[0-9a-f]+$/;
 const VERIFY_BRANCH_REF = /^refs\/heads\/(ashlr\/verify\/[0-9a-f]+)$/;
 const START_SOURCES: readonly ProcessStartIdentitySource[] = [
   'self-clock-epoch-second', 'ps-lstart', 'linux-proc-start-ticks', 'windows-start-ticks',
@@ -145,7 +145,7 @@ export function releaseTempWorktreeOwner(dir: string): void {
   unlinkQuietly(markerPathFor(dir));
 }
 
-type OwnerState = 'alive' | 'dead' | 'unknown';
+export type OwnerState = 'alive' | 'dead' | 'unknown';
 
 function readOwnerState(markerPath: string): OwnerState {
   try {
@@ -179,6 +179,15 @@ function readOwnerState(markerPath: string): OwnerState {
   } catch {
     return 'unknown';
   }
+}
+
+/**
+ * Liveness of whoever owns the tmp entry at `path`, read from its `<path>.owner`
+ * marker. `alive` and `unknown` both mean "do not touch yet" to read-only
+ * planners such as disk-maint; only `dead` proves the owner is gone.
+ */
+export function tmpEntryOwnerState(path: string): OwnerState {
+  return readOwnerState(markerPathFor(path));
 }
 
 function newestMtimeMs(paths: string[]): number | null {
@@ -367,8 +376,12 @@ export function reclaimableTempWorktrees(
 }
 
 export interface TempWorktreeStorage {
+  /** Worktree bytes plus `scratchBytes`. */
   bytes: number;
   worktrees: number;
+  /** Abandoned scratch entries (verify-confine, fleet-git, patch) a sweep would remove. */
+  scratch?: number;
+  scratchBytes?: number;
   complete: boolean;
 }
 
@@ -408,6 +421,11 @@ export function readTempWorktreeStorage(): TempWorktreeStorage {
       }
     }
   } catch { result.complete = false; }
+  const scratch = sweepLeakedTmpScratch({ dryRun: true });
+  result.scratch = scratch.reaped.length;
+  result.scratchBytes = scratch.bytes;
+  result.bytes += scratch.bytes;
+  result.complete &&= scratch.complete;
   return result;
 }
 
@@ -787,7 +805,7 @@ export async function sweepLeakedTempWorktreesAtStart(
  * A SIGKILL skips the `finally`; nothing references them afterwards, so they
  * only leak disk. They carry the same `<path>.owner` marker as temp worktrees.
  */
-const TMP_SCRATCH_NAME = /^(?:verify-confine-[A-Za-z0-9]{6}|fleet-git-[A-Za-z0-9]{6}|patch-[0-9a-f]{12}\.diff)$/;
+export const TMP_SCRATCH_NAME = /^(?:verify-confine-[A-Za-z0-9]{6}|fleet-git-[A-Za-z0-9]{6}|patch-[0-9a-f]{12}\.diff)$/;
 
 /**
  * Write the owner marker for scratch at `path` (a dir just made with mkdtemp,
@@ -816,10 +834,27 @@ export function releaseTmpScratchOwner(path: string): void {
   unlinkQuietly(markerPathFor(path));
 }
 
+/** Size of one scratch entry: a file's length, or a bounded walk of a directory. */
+function scratchBytes(path: string, deadlineMs: number): { bytes: number; complete: boolean } {
+  try {
+    const st = lstatSync(path);
+    if (st.isFile()) return { bytes: st.size, complete: true };
+    return measureWorktreeBytes(path, { deadlineMs });
+  } catch {
+    return { bytes: 0, complete: false };
+  }
+}
+
 export interface TmpScratchSweepResult {
+  /** Entries removed, or with `dryRun` the ones that would be. */
   reaped: string[];
   kept: string[];
   failed: string[];
+  /** Bytes the `reaped` entries hold (bounded, logical estimate). */
+  bytes: number;
+  /** False when a size scan was cut short, so `bytes` is a lower bound. */
+  complete: boolean;
+  dryRun: boolean;
 }
 
 export interface TmpScratchSweepOptions {
@@ -827,6 +862,8 @@ export interface TmpScratchSweepOptions {
   now?: number;
   /** Markerless entries are removed only once older than this; default {@link MARKERLESS_TEMP_WORKTREE_REAP_AGE_MS}. */
   markerlessAgeMs?: number;
+  /** Report what would be removed (with sizes) and touch nothing. */
+  dryRun?: boolean;
 }
 
 /**
@@ -840,7 +877,8 @@ export interface TmpScratchSweepOptions {
  * dropped by the same rules. Never throws.
  */
 export function sweepLeakedTmpScratch(options: TmpScratchSweepOptions = {}): TmpScratchSweepResult {
-  const result: TmpScratchSweepResult = { reaped: [], kept: [], failed: [] };
+  const dryRun = options.dryRun === true;
+  const result: TmpScratchSweepResult = { reaped: [], kept: [], failed: [], bytes: 0, complete: true, dryRun };
   const now = options.now ?? Date.now();
   const markerlessAgeMs = options.markerlessAgeMs ?? MARKERLESS_TEMP_WORKTREE_REAP_AGE_MS;
   const tmp = ashlrTmpDir();
@@ -850,6 +888,7 @@ export function sweepLeakedTmpScratch(options: TmpScratchSweepOptions = {}): Tmp
   } catch {
     return result;
   }
+  const deadlineMs = Date.now() + 5_000;
   const candidates = new Set<string>();
   for (const name of names) {
     if (TMP_SCRATCH_NAME.test(name)) candidates.add(name);
@@ -881,8 +920,15 @@ export function sweepLeakedTmpScratch(options: TmpScratchSweepOptions = {}): Tmp
       continue;
     }
     try {
-      if (present) rmSync(path, { recursive: true, force: true });
-      unlinkQuietly(marker);
+      if (present) {
+        const size = scratchBytes(path, deadlineMs);
+        result.bytes += size.bytes;
+        result.complete &&= size.complete;
+      }
+      if (!dryRun) {
+        if (present) rmSync(path, { recursive: true, force: true });
+        unlinkQuietly(marker);
+      }
       result.reaped.push(path);
     } catch {
       result.failed.push(path);

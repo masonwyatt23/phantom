@@ -1418,10 +1418,11 @@ function checkSandboxHealth(): DoctorCheck {
 /** Logical bytes are an estimate; symlinked shared dependencies are excluded. */
 export function checkWorktreeStorage(probe: typeof readTempWorktreeStorage): DoctorCheck {
   try {
-    const { bytes, worktrees, complete } = probe();
+    const { bytes, worktrees, complete, scratch = 0 } = probe();
     return check(
       'worktree-storage', 'Reclaimable worktree storage', complete && bytes === 0 ? 'pass' : 'warn',
       `${(bytes / 1_000_000_000).toFixed(2)} GB reclaimable (logical estimate) in ${worktrees} clean inactive inbox worktrees` +
+      (scratch > 0 ? ` and ${scratch} abandoned tmp scratch entr${scratch === 1 ? 'y' : 'ies'}` : '') +
       (complete ? '; FIXUP allowlist respected' : '; scan incomplete, total unknown'),
     );
   } catch {

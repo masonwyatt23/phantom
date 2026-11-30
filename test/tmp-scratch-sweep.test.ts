@@ -19,6 +19,7 @@ import {
   MARKERLESS_TEMP_WORKTREE_REAP_AGE_MS,
   ashlrTmpDir,
   reapLeakedTempWorktrees,
+  readTempWorktreeStorage,
   releaseTmpScratchOwner,
   sweepLeakedTempWorktreesAtStart,
   sweepLeakedTmpScratch,
@@ -83,6 +84,38 @@ describe('sweepLeakedTmpScratch', () => {
     }
     expect(fs.existsSync(live)).toBe(true);
     expect(fs.existsSync(`${live}.owner`)).toBe(true);
+  });
+
+  it('dry run reports reclaimable entries with bytes and removes nothing', () => {
+    fx = makeFixture();
+    const confine = tmp('verify-confine-Ab12Cd');
+    fs.mkdirSync(confine);
+    fs.writeFileSync(path.join(confine, 'blob'), Buffer.alloc(4096, 1));
+    deadMarker(confine);
+    const patch = tmp('patch-0123456789ab.diff');
+    fs.writeFileSync(patch, Buffer.alloc(100, 2));
+    deadMarker(patch);
+    const live = tmp('fleet-git-LIVE01');
+    fs.mkdirSync(live);
+    fs.writeFileSync(path.join(live, 'work'), Buffer.alloc(9999, 3));
+    writeTmpScratchOwner(live);
+
+    const dry = sweepLeakedTmpScratch({ dryRun: true });
+    expect(dry.dryRun).toBe(true);
+    expect(dry.reaped.sort()).toEqual([confine, patch].sort());
+    expect(dry.kept).toEqual([live]);
+    expect(dry.bytes).toBeGreaterThanOrEqual(4196);
+    expect(dry.bytes).toBeLessThan(9999);
+    for (const p of [confine, patch, live]) expect(fs.existsSync(p)).toBe(true);
+    expect(fs.existsSync(`${patch}.owner`)).toBe(true);
+
+    expect(readTempWorktreeStorage()).toMatchObject({ scratch: 2, scratchBytes: dry.bytes });
+
+    const real = sweepLeakedTmpScratch();
+    expect(real.dryRun).toBe(false);
+    expect(real.reaped.sort()).toEqual(dry.reaped);
+    expect(fs.existsSync(confine)).toBe(false);
+    expect(fs.existsSync(live)).toBe(true);
   });
 
   it('reaps markerless scratch only once it is old, and drops orphan dead markers', () => {

@@ -14,7 +14,8 @@
  *   recovery-dirs   stale `*-recovery-*` native-profile copies, backup-drill
  *                   and cortex-bridge dirs, and root-level *.bak* files.
  *   staging         update staging children, cloud checkouts and leftover
- *                   temp worktrees under ~/.ashlr.
+ *                   temp worktrees and private scratch under ~/.ashlr, only
+ *                   when the owner marker shows the owner is gone.
  *   caches          summary-cache entries and genome-index-*.cache files.
  *   worktrees-runs  ~/.ashlr-runs/wt job worktrees, wt-reap semantics.
  *   worktrees-jobs  ~/Projects/ashlrai/wt job and publisher worktrees.
@@ -32,6 +33,7 @@ import { readSource, type Source } from '../fleet/runs-parked-queue.js';
 import { ledgerPhase } from '../fleet/empty-cause.js';
 import { ledgerJobId, ledgerLifecycleEvent, ledgerOutcomeState } from '../fleet/jobs-ledger-dialect.js';
 import { isKeptWorktree, readKeptWorktrees, measureWorktreeBytes, type KeptWorktrees } from '../worktree-retention.js';
+import { TMP_SCRATCH_NAME, tmpEntryOwnerState } from '../inbox/temp-worktree-reaper.js';
 import { protectedReason, protectedRoots, resolveMaintRoots, type MaintRoots } from './protect.js';
 import { bytesToGb } from './removal-plan.js';
 import {
@@ -510,11 +512,53 @@ function scanStaging(ctx: ScanCtx): MaintCandidate[] {
       if (!refused(ctx, path)) out.push({ path, action: 'delete-file', bytes: child.bytes, ageDays: dayAge(ctx.now, child.mtimeMs), mtimeMs: child.mtimeMs, reason: `staging leftover older than ${p.stagingDays}d` });
     }
   }
+  out.push(...scanTmpLeftovers(ctx));
+  return out;
+}
+
+/**
+ * Crash leftovers in ~/.ashlr/tmp: temp worktrees and private scratch. A
+ * leftover is abandoned only when it is old AND its `<name>.owner` marker does
+ * not show a live (or unprovable) owner, so a long-running verify or merge is
+ * never planned for removal. A `.owner` marker rides along with its leftover
+ * and an orphan marker (nothing left to own) is listed on its own.
+ */
+function scanTmpLeftovers(ctx: ScanCtx): MaintCandidate[] {
+  const out: MaintCandidate[] = [];
+  const days = ctx.policy.stagingDays;
   const tmp = join(ctx.roots.ashlrDir, 'tmp');
+  const abandoned = (name: string, mtimeMs: number): boolean =>
+    dayAge(ctx.now, mtimeMs) >= days && tmpEntryOwnerState(join(tmp, name)) !== 'alive';
+  const present = new Set<string>();
+  const marker = (name: string): void => {
+    const path = join(tmp, `${name}.owner`);
+    const st = lstat(path);
+    if (st?.isFile() && !refused(ctx, path)) {
+      out.push({ path, action: 'delete-file', bytes: st.size, ageDays: dayAge(ctx.now, st.mtimeMs), mtimeMs: st.mtimeMs, reason: 'owner marker of an abandoned tmp leftover' });
+    }
+  };
   for (const child of children(tmp, ctx, 'dir')) {
-    if (!TEMP_WORKTREE_PATTERN.test(child.name) || dayAge(ctx.now, child.mtimeMs) < p.stagingDays) continue;
-    const c = dirCandidate(ctx, join(tmp, child.name), child.mtimeMs, `crash-leftover temp worktree older than ${p.stagingDays}d`);
-    if (c) out.push(c);
+    const worktree = TEMP_WORKTREE_PATTERN.test(child.name);
+    if (!worktree && !TMP_SCRATCH_NAME.test(child.name)) continue;
+    present.add(child.name);
+    if (!abandoned(child.name, child.mtimeMs)) continue;
+    const c = dirCandidate(ctx, join(tmp, child.name), child.mtimeMs,
+      `${worktree ? 'crash-leftover temp worktree' : 'crash-leftover tmp scratch'} older than ${days}d, owner gone`);
+    if (c) { out.push(c); marker(child.name); }
+  }
+  for (const child of children(tmp, ctx, 'file')) {
+    if (TMP_SCRATCH_NAME.test(child.name)) {
+      present.add(child.name);
+      const path = join(tmp, child.name);
+      if (abandoned(child.name, child.mtimeMs) && !refused(ctx, path)) {
+        out.push({ path, action: 'delete-file', bytes: child.bytes, ageDays: dayAge(ctx.now, child.mtimeMs), mtimeMs: child.mtimeMs, reason: `crash-leftover tmp scratch older than ${days}d, owner gone` });
+        marker(child.name);
+      }
+    } else if (child.name.endsWith('.owner')) {
+      const name = child.name.slice(0, -'.owner'.length);
+      const known = TEMP_WORKTREE_PATTERN.test(name) || TMP_SCRATCH_NAME.test(name);
+      if (known && !present.has(name) && !lstat(join(tmp, name)) && abandoned(name, child.mtimeMs)) marker(name);
+    }
   }
   return out;
 }

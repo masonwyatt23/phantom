@@ -6,6 +6,7 @@
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { gunzipSync } from 'node:zlib';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { planDiskMaint, type MaintDeps, type MaintRoots } from '../src/core/disk-maint/plan.js';
@@ -257,6 +258,53 @@ describe('staging class', () => {
     expect(names.some(p => /ashlrai__ashlr-hub$/.test(p))).toBe(true);
     expect(names.some(p => /vwt-aa11bb$/.test(p))).toBe(true);
     expect(names.some(p => /scratch-notes$/.test(p))).toBe(false);
+  });
+});
+
+describe('staging class: abandoned tmp leftovers', () => {
+  const marker = (rel: string, pid: number, ageDays = 10): void => {
+    const p = file(`${rel}.owner`, 1, ageDays);
+    writeFileSync(p, `${JSON.stringify({ schemaVersion: 1, pid })}\n`);
+    const t = (NOW - ageDays * DAY) / 1000;
+    utimesSync(p, t, t);
+  };
+  const deadPid = (): number => {
+    const r = spawnSync(process.execPath, ['-e', '0']);
+    return r.pid as number;
+  };
+  const paths = async (deps: MaintDeps = {}): Promise<string[]> =>
+    (await classPlan('staging', deps)).cls.candidates.map(c => c.path);
+
+  it('lists dead-owner worktrees and scratch with their markers, dry run touches nothing', async () => {
+    dir('.ashlr/tmp/vwt-aa11bb', 10); marker('.ashlr/tmp/vwt-aa11bb', deadPid());
+    dir('.ashlr/tmp/verify-confine-Ab12Cd', 10); marker('.ashlr/tmp/verify-confine-Ab12Cd', deadPid());
+    file('.ashlr/tmp/patch-0123456789ab.diff', 64, 10); marker('.ashlr/tmp/patch-0123456789ab.diff', deadPid());
+    marker('.ashlr/tmp/fleet-git-Gone01', deadPid()); // orphan marker, nothing left to own
+    const got = await paths();
+    for (const rel of ['vwt-aa11bb', 'vwt-aa11bb.owner', 'verify-confine-Ab12Cd', 'verify-confine-Ab12Cd.owner',
+      'patch-0123456789ab.diff', 'patch-0123456789ab.diff.owner', 'fleet-git-Gone01.owner']) {
+      expect(got, rel).toContain(join(roots.ashlrDir, 'tmp', rel));
+    }
+    expect(existsSync(join(roots.ashlrDir, 'tmp', 'vwt-aa11bb'))).toBe(true);
+    expect(existsSync(join(roots.ashlrDir, 'tmp', 'patch-0123456789ab.diff'))).toBe(true);
+  });
+
+  it('never lists an entry whose owner is alive, however old, nor a young dead one', async () => {
+    dir('.ashlr/tmp/mergewt-cc33dd', 30); marker('.ashlr/tmp/mergewt-cc33dd', process.pid, 30);
+    dir('.ashlr/tmp/fleet-git-Live01', 30); marker('.ashlr/tmp/fleet-git-Live01', process.pid, 30);
+    dir('.ashlr/tmp/wt-ee55ff', 1); marker('.ashlr/tmp/wt-ee55ff', deadPid(), 1);
+    expect((await paths()).filter(p => /tmp[\\/](mergewt|fleet-git|wt-)/.test(p))).toEqual([]);
+  });
+
+  it('apply removes the leftover and its marker and keeps the live neighbour', async () => {
+    const gone = dir('.ashlr/tmp/vwt-aa11bb', 10); marker('.ashlr/tmp/vwt-aa11bb', deadPid());
+    const live = dir('.ashlr/tmp/vwt-bb22cc', 10); marker('.ashlr/tmp/vwt-bb22cc', process.pid);
+    const plan = await planDiskMaint(baseDeps({ only: new Set(['staging']) }));
+    await applyDiskMaint(plan, { roots, now: NOW });
+    expect(existsSync(gone)).toBe(false);
+    expect(existsSync(`${gone}.owner`)).toBe(false);
+    expect(existsSync(live)).toBe(true);
+    expect(existsSync(`${live}.owner`)).toBe(true);
   });
 });
 
