@@ -368,6 +368,39 @@ describe('fleet edges', () => {
       expect(JSON.stringify(since.out)).not.toContain('private body');
     });
 
+    it('shares agent edge filters and rejects flags with no adjacent value', async () => {
+      expect(post('matching', 'a', 'b', Date.now()).status).toBe('posted');
+      expect(post('filtered', 'c', 'd', Date.now()).status).toBe('posted');
+      const flags = ['--root', root, '--from', 'a', '--json'];
+      const out: string[] = [];
+      const err: string[] = [];
+      const agent = await runAgentsCli(['edges', ...flags], text => out.push(text), text => err.push(text));
+      const fleet = await run(flags);
+      expect(agent).toBe(0);
+      expect(fleet.code).toBe(0);
+      expect(JSON.parse(out[0]!)).toMatchObject({ edges: JSON.parse(fleet.out[0]!).edges });
+      expect(JSON.parse(out[0]!).edges).toHaveLength(1);
+      expect(await runAgentsCli(['edges', '--from=a', '--root', root, '--json'], text => out.push(text))).toBe(0);
+      expect(JSON.parse(out[1]!).edges).toEqual(JSON.parse(out[0]!).edges);
+      for (const bad of [
+        ['--from', 'a', '--from', 'b', '--json'],
+        ['--from=a', '--from', 'a', '--json'],
+        ['--from', '--json'],
+        ['--root', '--json'],
+        ['--from', '--json', 'a', '--root', root],
+        ['--from', '--root', root, 'a', '--json'],
+        ['--root', root, '--root', root, '--json'],
+        ['--frame', 'claude', '--json'],
+      ]) {
+        expect(await runAgentsCli(['edges', ...bad], text => out.push(text), text => err.push(text))).toBe(2);
+        expect((await run(bad)).code).toBe(2);
+      }
+      expect(err.map(text => JSON.parse(text))).toEqual(Array(8).fill({ error: 'invalid-argument' }));
+      expect(out).toHaveLength(2);
+      expect(await runAgentsCli(['edges', '--help'], text => out.push(text))).toBe(0);
+      expect(out[2]).toContain(`ashlr agents edges [--window-minutes`);
+    });
+
     it('rejects malformed flags before touching the store', async () => {
       for (const bad of [['--help', '--json'], ['--window-minutes'], ['--window-minutes', '--json'],
         ['--window-minutes', '0'], ['--window-minutes', '1441'], ['--window-minutes', '1.5'],

@@ -3577,7 +3577,8 @@ unfindable. Every filter narrows the receipt set before it aggregates,
 so counts, `lastAt` and provider inference describe only the matching
 traffic; the per-envelope filters (`--id`, `--in-reply-to`) stay out —
 an edge is an aggregate, never one receipt, and `agents bus show`
-already serves the single-envelope read. `fleet_agent_edges` (the isolated
+already serves the single-envelope read. `ashlr agents edges` uses the same
+filters and `--root` option as `phm fleet edges`. `fleet_agent_edges` (the isolated
 fleet MCP tool) serves the same `readFleetEdges` projection with the same
 `windowMinutes`/`from`/`to`/`channel`/`topic`/`since`/`before`/`priority`/
 `kind`/`job`/`contains` arguments — every other key

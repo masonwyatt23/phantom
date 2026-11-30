@@ -2,7 +2,8 @@ import { isAbsolute } from 'node:path';
 import { parseFleetEdgesQuery, readFleetEdges, type FleetEdgesQueryInput } from '../core/fleet/fleet-edges.js';
 import { sanitizePublicJson } from '../core/util/public-json.js';
 
-const usage = 'Usage: phm fleet edges [--window-minutes <1..1440>] [--from <agent>] [--to <agent>] [--channel <name>] [--topic <topic>] [--since <15m|2h|1d|ISO>] [--before <15m|2h|1d|ISO>] [--priority <P0|P1|P2|P3>] [--kind <ask|reply|handoff|status|blocker>] [--job <id>] [--contains <text>] [--root <absolute>] [--json]\nRead live agent bus message links.';
+export const FLEET_EDGES_FLAGS = '[--window-minutes <1..1440>] [--from <agent>] [--to <agent>] [--channel <name>] [--topic <topic>] [--since <15m|2h|1d|ISO>] [--before <15m|2h|1d|ISO>] [--priority <P0|P1|P2|P3>] [--kind <ask|reply|handoff|status|blocker>] [--job <id>] [--contains <text>] [--root <absolute>] [--json]';
+const usage = `Usage: phm fleet edges ${FLEET_EDGES_FLAGS}\nRead live agent bus message links.`;
 
 /** The value-taking filter flags, each mapped to the shared query key it feeds. */
 const VALUE_FLAGS: Record<string, keyof FleetEdgesQueryInput> = {
@@ -12,18 +13,17 @@ const VALUE_FLAGS: Record<string, keyof FleetEdgesQueryInput> = {
   '--job': 'job', '--contains': 'contains',
 };
 
-export async function cmdFleetEdges(args: string[]): Promise<number> {
-  if (args.length === 1 && ['--help', '-h'].includes(args[0]!)) { console.log(usage); return 0; }
+export function parseFleetEdgesArgs(args: readonly string[]) {
   let json = false, root: string | undefined;
   const query: FleetEdgesQueryInput = {};
   const seen = new Set<string>();
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]!;
-    if (arg === '--json') { if (json) return 2; json = true; continue; }
+    if (arg === '--json') { if (json) return null; json = true; continue; }
     if (arg === '--root') {
-      if (root !== undefined) return 2;
+      if (root !== undefined) return null;
       const value = args[++i];
-      if (value === undefined || !isAbsolute(value) || value.includes('\u0000')) return 2;
+      if (value === undefined || !isAbsolute(value) || value.includes('\u0000')) return null;
       root = value;
       continue;
     }
@@ -33,15 +33,23 @@ export async function cmdFleetEdges(args: string[]): Promise<number> {
     const eq = arg.indexOf('=');
     const flag = eq === -1 ? arg : arg.slice(0, eq);
     const key = VALUE_FLAGS[flag];
-    if (key === undefined || seen.has(flag)) return 2;
+    if (key === undefined || seen.has(flag)) return null;
     seen.add(flag);
     const value = eq === -1 ? args[++i] : arg.slice(eq + 1);
-    if (value === undefined || value === '' || (eq === -1 && value.startsWith('--'))) return 2;
+    if (value === undefined || value === '' || (eq === -1 && value.startsWith('--'))) return null;
     query[key] = value;
   }
   const parsed = parseFleetEdgesQuery(query);
-  if (!parsed.ok) return 2;
-  const result = readFleetEdges({ ...parsed.options, ...(root === undefined ? {} : { root }) });
+  if (!parsed.ok) return null;
+  return { json, options: { ...parsed.options, ...(root === undefined ? {} : { root }) } };
+}
+
+export async function cmdFleetEdges(args: string[]): Promise<number> {
+  if (args.length === 1 && ['--help', '-h'].includes(args[0]!)) { console.log(usage); return 0; }
+  const parsed = parseFleetEdgesArgs(args);
+  if (!parsed) return 2;
+  const { json, options } = parsed;
+  const result = readFleetEdges(options);
   console.log(json ? JSON.stringify(sanitizePublicJson(result)) : result.edges === null ? 'Agent message links unknown.' : result.edges.map(edge => `${String(sanitizePublicJson(edge.from.address))} → ${String(sanitizePublicJson(edge.to.address))}: ${edge.messages}`).join('\n') || 'No live agent messages.');
   return result.source === 'unavailable' ? 1 : 0;
 }
