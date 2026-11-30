@@ -221,8 +221,13 @@ describe('readWtCensus', () => {
     expect(report.readOnly).toBe(true);
     expect(report.cleanupCandidates.map(c => c.job)).toEqual(['RQ-RUNSWT', 'RQ-MERGED', 'RQ-PUB']);
     expect(report.entries.find(c => c.job === 'RQ-RUN')).toMatchObject({ bytes: 1e9, cleanup: 'retain', reason: expect.stringContaining('running') });
+    expect(report.entries.find(c => c.job === 'secrets')).toMatchObject({ cleanup: 'retain', reason: expect.stringContaining('protect-list') });
+    expect(report.entries.find(c => c.job === 'RQ-ORPH')).toMatchObject({ cleanup: 'retain' });
+    expect(report.entries.find(c => c.job === 'RQ-MERGED' && c.kind === 'worktree')).toMatchObject({
+      repo: 'phantom', pool: 'devin', ageHours: 15, ageBasis: 'worktree-evidence',
+    });
     expect(report.entries.filter(c => c.kind === 'job-artifact').every(c => c.cleanup === 'retain' && c.bytes === 123)).toBe(true);
-    expect(report.categories[0]).toMatchObject({ count: 9, bytes: 11e9, complete: true });
+    expect(report.categories[0]).toMatchObject({ count: 9, bytes: 11e9, complete: true, candidateBytes: 5e9, retainedMeasuredBytes: 6e9 });
     expect(JSON.stringify(await readFleetDiskAttribution(deps))).toBe(JSON.stringify(report));
     const reordered = { ...deps, fs: { ...deps.fs!, entries: async (path: string) => (await deps.fs!.entries(path))?.reverse() ?? null } };
     expect(JSON.stringify(await readFleetDiskAttribution(reordered))).toBe(JSON.stringify(report));
@@ -252,6 +257,47 @@ describe('readWtCensus', () => {
       expect(report.cleanupCandidates).toEqual([]);
       expect(readFileSync(join(root, 'RQ-JOB.log'), 'utf8')).toBe('retained evidence');
     } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  it('inventories old completed archives while retaining active, marked, recent and unknown jobs on repeated reads', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'disk-inventory-'));
+    const runsRoot = join(home, 'runs');
+    const wtRoot = join(home, 'wt');
+    try {
+      mkdirSync(runsRoot);
+      mkdirSync(join(wtRoot, 'RQ-ACTIVE'), { recursive: true });
+      const jobs = ['RQ-DONE', 'RQ-ACTIVE', 'RQ-MARKED', 'RQ-NEW', 'RQ-UNKNOWN'];
+      for (const job of jobs) {
+        const path = join(runsRoot, `${job}.publish.prev-1`);
+        writeFileSync(path, 'retained evidence');
+        const stamp = new Date(job === 'RQ-NEW' ? NOW : old);
+        utimesSync(path, stamp, stamp);
+      }
+      writeFileSync(join(runsRoot, 'RQ-MARKED.base'), 'active marker');
+      const rows = jobs.filter(j => j !== 'RQ-UNKNOWN').flatMap(j => [finish(j, 1500), outcome(j, 'MERGED', 1499)]);
+      const deps = { home, runsRoot, wtRoot, now: NOW, ps: () => '',
+        readJobs: async () => ({ state: 'healthy' as const, text: jobsText(rows) }), readPins: () => ({ paths: [], valid: true }) };
+      const report = await readFleetDiskAttribution(deps);
+      expect(report.cleanupCandidates).toEqual([expect.objectContaining({ job: 'RQ-DONE', bytes: 17,
+        ageHours: 1440, ageBasis: 'file-mtime', repo: null, pool: null })]);
+      expect(report.entries.filter(e => e.job !== 'RQ-DONE').every(e => e.cleanup === 'retain')).toBe(true);
+      expect(report.categories[1]).toMatchObject({ bytes: 98, complete: true, candidateBytes: 17, retainedMeasuredBytes: 81 });
+      expect(formatFleetDiskAttribution(report).join('\n')).toContain('candidates 17 bytes');
+      expect(await readFleetDiskAttribution(deps)).toEqual(report);
+      for (const job of jobs) expect(readFileSync(join(runsRoot, `${job}.publish.prev-1`), 'utf8')).toBe('retained evidence');
+      const unknown = await readFleetDiskAttribution({ ...deps, readJobs: async () => ({ state: 'degraded' as const, text: '' }) });
+      expect(unknown.cleanupCandidates).toEqual([]);
+      let protectedReads = 0;
+      const protectedReport = await readFleetDiskAttribution({ ...deps,
+        maintRoots: { ...MAINT_ROOTS, home, runsDir: join(home, 'Documents'), wtDir: wtRoot, ashlrDir: home },
+        runsRoot: join(home, 'Documents'), artifactBytes: async () => { protectedReads++; return 17; },
+        fs: { ...fakeFs({ entries: { [join(home, 'Documents')]: ['RQ-DONE.publish.prev-1'] } }), dirs: async () => [] },
+      });
+      expect(protectedReport.entries[0]).toMatchObject({ bytes: null, ageHours: null, cleanup: 'retain', reason: expect.stringContaining('protect-list') });
+      expect(protectedReads).toBe(0);
+      expect(protectedReport.categories[1]).toMatchObject({ bytes: null, complete: false, candidateBytes: 0 });
+      expect(protectedReport.cleanupCandidates).toEqual([]);
+    } finally { rmSync(home, { recursive: true, force: true }); }
   });
 
   it('classifies the fleet into safe-reap, hold and unknown with repo, fin and sizes', async () => {

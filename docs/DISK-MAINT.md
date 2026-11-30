@@ -174,6 +174,26 @@ in `queue/disk-growth.json` with `queue/disk-growth-history.json`, produced by
 an earlier drop. Missing history leaves attribution unknown; preserve active
 work and protected files while collecting evidence.
 
+### Investigate zero reclaimed bytes
+
+Start with `phm fleet status --json` and inspect `disk`: a read-only inventory
+of worktrees and job artifacts, with job/repo/pool ownership (null when unknown),
+age in hours and its basis. Each category reports exact logical `candidateBytes`
+and `retainedMeasuredBytes`; incomplete totals remain unknown. Archived results
+qualify only under the existing disk-maint age, completion and inactivity rules.
+The human view shows small candidates in bytes so rounding cannot hide them.
+Inventory reads never delete or compress artifacts; sizes do not promise physical
+savings on filesystems with shared blocks.
+
+Repeated cleanup can exhaust its narrow scope: `fleet disk-sweep` only runs
+worktree-cache and stale-worktree cleanup, and its GB totals are rounded.
+Active, protected, recent or unproven artifacts remain retained. Also inspect
+disk-maint's per-path apply results: its preview currently admits some
+`state-unknown` worktrees after unpushed/payload checks, while apply requires a
+resolved outcome and refuses those rows as `job activity or completion unverified`.
+Repeating that preview does not resolve the missing evidence; this inventory
+keeps unknown worktrees retained and does not change removal rules.
+
 ### Forecast the 150 GB free-space line
 
 Run `phm fleet disk-forecast --json` for a read-only, typed
