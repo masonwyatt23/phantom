@@ -35,6 +35,7 @@
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
+import { coalesceFetch } from '../../git-fetch-coalesce.js';
 import { scrubSecrets } from '../../util/scrub.js';
 import { summarizeCheckRollup } from '../github-repo.js';
 import {
@@ -233,7 +234,9 @@ export async function readPrDiff(root: string, pr: { headSha: string; baseRef: s
     if (res.code !== 0) throw new Error(`git ${args[0]} failed`);
     return res.stdout;
   };
-  await git(['fetch', '--no-tags', 'origin', `+refs/heads/${pr.baseRef}:refs/remotes/origin/${pr.baseRef}`]);
+  // Concurrent checks of PRs on one base share a single fetch of that base.
+  const fetchArgs = ['fetch', '--no-tags', 'origin', `+refs/heads/${pr.baseRef}:refs/remotes/origin/${pr.baseRef}`];
+  await coalesceFetch(root, fetchArgs.join(' '), () => git(fetchArgs));
   await git(['cat-file', '-e', `${pr.headSha}^{commit}`]);
   const base = (await git(['merge-base', `refs/remotes/origin/${pr.baseRef}`, pr.headSha])).trim();
   if (!/^[0-9a-f]{40}$/.test(base)) throw new Error('no merge base');
