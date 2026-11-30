@@ -32,7 +32,7 @@ import { readSource, type Source } from '../fleet/runs-parked-queue.js';
 import { ledgerPhase } from '../fleet/empty-cause.js';
 import { ledgerJobId, ledgerLifecycleEvent, ledgerOutcomeState } from '../fleet/jobs-ledger-dialect.js';
 import { isKeptWorktree, readKeptWorktrees, measureWorktreeBytes, type KeptWorktrees } from '../worktree-retention.js';
-import { protectedReason, protectedRoots, resolveMaintRoots, type MaintRoots } from './protect.js';
+import { protectedReason, protectedRoots, realPathOrNull, resolveMaintRoots, type MaintRoots } from './protect.js';
 import { bytesToGb } from './removal-plan.js';
 import {
   isPlainRecord, isWorktreeJobId, parseJobLedger, worktreeActivity, worktreeHasUnpushed, worktreeHold,
@@ -210,6 +210,7 @@ interface ScanCtx {
   measure: (dir: string) => { bytes: number; complete: boolean };
   deadlineMs: number;
   completedJobs: Set<string>;
+  artifactActivity: Awaited<ReturnType<typeof worktreeActivity>>;
 }
 
 /** A launch or re-queue invalidates earlier completion evidence, even for a
@@ -230,7 +231,7 @@ function parseCompletedArtifactJobs(text: string): Set<string> | null {
       if (id === null || !/^[A-Za-z0-9][\w.-]*$/.test(id)) continue;
       const phase = ledgerPhase(row);
       const event = ledgerLifecycleEvent(row, phase);
-      if (event === 'launch' || event === 'queued' || event === 'enqueue' || event === 'enqueued') {
+      if (event === 'launch' || event === 'queued' || event === 'enqueue' || event === 'enqueued' || event === 'claim' || event === 'batch_claim') {
         states.set(id, { finished: false, merged: false });
         continue;
       }
@@ -247,10 +248,9 @@ function parseCompletedArtifactJobs(text: string): Set<string> | null {
 }
 
 /** Any activity marker or surviving workspace makes the job ineligible. */
-export function artifactJobInactive(roots: MaintRoots, job: string): boolean {
+export function artifactJobInactive(roots: MaintRoots, job: string, activity: Awaited<ReturnType<typeof worktreeActivity>>): boolean {
+  if (worktreeHold(roots, job, activity) !== null) return false;
   for (const path of [join(roots.runsDir, `${job}.base`),
-    join(roots.runsDir, 'queue', 'run', `${job}.dispatched`),
-    join(roots.runsDir, 'queue', 'run', `${job}.reaping`),
     join(roots.runsDir, 'wt', job), join(roots.wtDir, job)]) {
     try { lstatSync(path); return false; }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return false; }
@@ -264,13 +264,15 @@ export function artifactJobName(name: string): string | null {
 
 function scanJobArtifacts(ctx: ScanCtx): MaintCandidate[] {
   const out: MaintCandidate[] = [];
-  for (const entry of children(ctx.roots.runsDir, ctx, 'file')) {
+  for (const entry of children(ctx.roots.runsDir, ctx, 'file', true)) {
+    if (Date.now() >= ctx.deadlineMs) throw new Error('artifact scan deadline');
     const job = artifactJobName(entry.name);
-    if (!job || !ctx.completedJobs.has(job) || !artifactJobInactive(ctx.roots, job)) continue;
+    if (!job || !ctx.completedJobs.has(job) || !artifactJobInactive(ctx.roots, job, ctx.artifactActivity)) continue;
     if (dayAge(ctx.now, entry.mtimeMs) < ctx.policy.deleteAfterDays) continue;
     const path = join(ctx.roots.runsDir, entry.name);
-    if (!refused(ctx, path)) out.push({ path, action: 'delete-file', bytes: entry.bytes,
-      ageDays: dayAge(ctx.now, entry.mtimeMs), mtimeMs: entry.mtimeMs, reason: 'archived result of completed job' });
+    const candidate: MaintCandidate = { path, action: 'delete-file', bytes: entry.bytes,
+      ageDays: dayAge(ctx.now, entry.mtimeMs), mtimeMs: entry.mtimeMs, reason: 'archived result of completed job' };
+    if (!candidateStillSafe(candidate, ctx.roots, ctx.protectedRoots)) out.push(candidate);
   }
   return out;
 }
@@ -330,18 +332,21 @@ function walkFiles(
 }
 
 /** Direct children of `root` as `kind` entries; protected names are refused and recorded. */
-function children(root: string, ctx: ScanCtx, kind: 'dir' | 'file'): { name: string; mtimeMs: number; bytes: number }[] {
+function children(root: string, ctx: ScanCtx, kind: 'dir' | 'file', strict = false): { name: string; mtimeMs: number; bytes: number }[] {
   if (refused(ctx, root)) return [];
   let entries;
-  try { entries = readdirSync(root, { withFileTypes: true }); } catch { return []; }
+  try { entries = readdirSync(root, { withFileTypes: true }); } catch (error) { if (strict) throw error; return []; }
+  if (strict && entries.length > WALK_MAX_ENTRIES) throw new Error('artifact scan limit');
   const out: { name: string; mtimeMs: number; bytes: number }[] = [];
   for (const e of entries) {
+    if (strict && Date.now() >= ctx.deadlineMs) throw new Error('artifact scan deadline');
     if (e.isSymbolicLink() || /\.keep$/i.test(e.name)) continue;
     if (kind === 'dir' && !e.isDirectory()) continue;
     if (kind === 'file' && !e.isFile()) continue;
     const path = join(root, e.name);
     if (protectedReason(path, ctx.roots, ctx.protectedRoots)) { ctx.refused.push({ path, reason: 'protected-entry' }); continue; }
     const st = lstat(path);
+    if (!st && strict) throw new Error('artifact metadata unavailable');
     if (!st) continue;
     out.push({ name: e.name, mtimeMs: st.mtimeMs, bytes: st.size });
   }
@@ -732,6 +737,7 @@ export async function planDiskMaint(deps: MaintDeps = {}): Promise<DiskMaintPlan
   const ctx: ScanCtx = {
     roots, now, policy, ledger, kept, measure, deadlineMs,
     completedJobs: completedJobs ?? new Set(),
+    artifactActivity: null,
     protectedRoots: protectedRoots(roots),
     refused: [],
   };
@@ -740,14 +746,15 @@ export async function planDiskMaint(deps: MaintDeps = {}): Promise<DiskMaintPlan
   const listings = new Map(Object.entries(wtRoots).flatMap(([id, root]) =>
     !deps.only || deps.only.has(id as MaintClassId) ? [[id, listWorktrees(ctx, root, deps.worktree)] as const] : []));
   const names = new Set([...listings.values()].flatMap(listing => listing.names));
-  const worktrees = listings.size ? Promise.all([worktreeActivity(roots, deps), worktreeOutcomes(jobs, names, roots, deps)]) : undefined;
+  ctx.artifactActivity = listings.size || !deps.only || deps.only.has('job-artifacts') ? await worktreeActivity(roots, deps) : null;
+  const worktrees = listings.size ? Promise.all([ctx.artifactActivity, worktreeOutcomes(jobs, names, roots, deps)]) : undefined;
   for (const id of ALL_CLASSES) {
     if (deps.only && !deps.only.has(id)) continue;
     if (deps.worktree !== undefined && id !== 'worktrees-runs' && id !== 'worktrees-jobs') continue;
     const gated = GATED_CLASSES.has(id);
     const enabled = !gated || (deps.allow?.has(id) ?? false);
     let candidates: MaintCandidate[] = [];
-    let complete = true;
+    let complete = id !== 'job-artifacts' || (completedJobs !== null && ctx.artifactActivity !== null);
     const note = CLASS_NOTES[id];
     if (id === 'worktrees-runs' || id === 'worktrees-jobs') {
       const [activity, outcomes] = (await worktrees)!;
@@ -793,6 +800,10 @@ export async function planDiskMaint(deps: MaintDeps = {}): Promise<DiskMaintPlan
 export function candidateStillSafe(candidate: MaintCandidate, roots: MaintRoots, protectedRootsList: readonly string[]): string | null {
   const reason = protectedReason(candidate.path, roots, protectedRootsList);
   if (reason) return reason;
+  const physical = realPathOrNull(candidate.path);
+  if (!physical) return 'gone';
+  const physicalHold = protectedReason(physical, roots, protectedRootsList);
+  if (physicalHold) return physicalHold;
   const st = lstat(candidate.path);
   if (!st) return 'gone';
   if (st.isSymbolicLink()) return 'linked';
@@ -805,6 +816,7 @@ export function candidateStillSafe(candidate: MaintCandidate, roots: MaintRoots,
     return null;
   }
   if (!st.isFile()) return 'not-a-file';
+  if (st.nlink !== 1) return 'hard-linked';
   if (candidate.mtimeMs !== null && st.mtimeMs !== candidate.mtimeMs) return 'changed';
   if (st.size !== candidate.bytes) return 'changed';
   return null;

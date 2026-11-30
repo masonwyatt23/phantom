@@ -17,7 +17,7 @@
  *                 worktrees simply fail and stay.
  *
  * A failure moves on to the next candidate; freed bytes are counted per
- * class from what actually left the volume (compressed bytes stay behind).
+ * class as logical bytes removed (compressed bytes stay behind), not physical savings.
  */
 import { execFile } from 'node:child_process';
 import {
@@ -50,7 +50,7 @@ export interface ApplyItemResult {
   path: string;
   action: MaintCandidate['action'];
   status: ApplyStatus;
-  /** Bytes actually reclaimed on the volume (0 for refused/failed). */
+  /** Logical bytes removed, not exclusive physical blocks (0 for refused/failed). */
   freedBytes: number;
   detail?: string;
 }
@@ -227,9 +227,11 @@ export async function applyDiskMaint(plan: DiskMaintPlan, deps: ApplyDeps = {}):
       } else if (cls.id === 'job-artifacts') {
         const job = artifactJobName(basename(candidate.path));
         try {
-          const jobs = await readJobs(join(roots.runsDir, 'metrics', 'jobs.jsonl'));
+          const [jobs, freshActivity] = await Promise.all([
+            readJobs(join(roots.runsDir, 'metrics', 'jobs.jsonl')), worktreeActivity(roots, deps),
+          ]);
           eligible = !!job && candidate.action === 'delete-file' && candidate.path === join(roots.runsDir, basename(candidate.path)) &&
-            jobs.state === 'healthy' && completedArtifactJobs(jobs.text).has(job) && artifactJobInactive(roots, job);
+            jobs.state === 'healthy' && completedArtifactJobs(jobs.text).has(job) && artifactJobInactive(roots, job, freshActivity);
         } catch { eligible = false; }
       }
       const result: ApplyItemResult = eligible ? await applyOne(candidate, roots, rootsList, runner) :

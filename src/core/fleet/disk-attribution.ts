@@ -1,6 +1,8 @@
 import { lstat } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { measureWorktreeBytes } from '../worktree-retention.js';
+import { artifactJobName, planDiskMaint, type MaintDeps } from '../disk-maint/plan.js';
+import { resolveMaintRoots } from '../disk-maint/protect.js';
 import { sanitizePublicJson } from '../util/public-json.js';
 import { defaultFs } from './wt-audit.js';
 import { readWtCensus, type WtCensusDeps } from './wt-census.js';
@@ -26,6 +28,7 @@ async function artifactBytes(path: string): Promise<number | null> {
 /** CLI-only scan: reuse census safety evidence, with one shared size-walk budget. */
 export async function readFleetDiskAttribution(deps: WtCensusDeps & {
   artifactBytes?: typeof artifactBytes;
+  readWorktreeProcesses?: MaintDeps['readWorktreeProcesses'];
 } = {}) {
   const deadlineMs = Date.now() + 2_000;
   const census = await readWtCensus({ ...deps, gitBudgetMs: deps.gitBudgetMs ?? 2_000,
@@ -39,9 +42,16 @@ export async function readFleetDiskAttribution(deps: WtCensusDeps & {
   }
   const names = await (deps.fs ?? defaultFs).entries(census.roots.runs);
   let artifactsComplete = names !== null;
-  const artifactDeadline = Date.now() + 2_000;
   const artifacts = [...(names ?? [])].sort().filter(name =>
     /^[A-Za-z0-9][\w.-]*\.(?:base|log(?:\.gz)?|publish(?:\.prev-\d+)?|prompt|notes\.md|body\.md)$/.test(name));
+  // Share the deletion planner's gates; attribution itself remains read-only.
+  const plan = artifacts.some(name => artifactJobName(name)) ? await planDiskMaint({
+    roots: deps.maintRoots ?? resolveMaintRoots({ home: deps.home, runsDir: census.roots.runs, wtDir: census.roots.worktrees }),
+    now: deps.now, readJobs: deps.readJobs, readPins: deps.readPins, readWorktreeProcesses: deps.readWorktreeProcesses,
+    only: new Set(['job-artifacts']), freeBytes: () => null, deadlineMs: Date.now() + 2_000,
+  }).catch(() => null) : null;
+  const candidates = new Map(plan?.classes.flatMap(c => c.candidates.map(row => [row.path, row] as const)) ?? []);
+  const artifactDeadline = Date.now() + 2_000;
   for (const name of artifacts.slice(0, 10_000)) {
     if (Date.now() >= artifactDeadline) { artifactsComplete = false; break; }
     const path = resolve(census.roots.runs, name);
@@ -49,8 +59,10 @@ export async function readFleetDiskAttribution(deps: WtCensusDeps & {
     if (bytes === null) artifactsComplete = false;
     const job = name.replace(/\.(?:base|log(?:\.gz)?|publish(?:\.prev-\d+)?|prompt|notes\.md|body\.md)$/, '');
     const owner = census.worktrees.find(w => w.name === job);
+    const candidate = candidates.get(path);
+    const eligible = bytes !== null && candidate?.bytes === bytes;
     entries.set(path, { job, path, kind: 'job-artifact', repo: owner?.repo ?? null, pool: owner?.pool ?? null, bytes, complete: bytes !== null,
-      cleanup: 'retain', reason: 'retained job evidence; cleanup eligibility not assessed' });
+      cleanup: eligible ? 'candidate' : 'retain', reason: eligible ? candidate!.reason : 'retained job evidence; cleanup not proven safe' });
   }
   artifactsComplete &&= artifacts.length <= 10_000;
   const rows = [...entries.values()].sort((a, b) =>
@@ -77,5 +89,6 @@ export function formatFleetDiskAttribution(disk: FleetDiskAttribution): string[]
     ...disk.categories.map(c => `  ${c.kind === 'worktree' ? 'Worktrees' : 'Job artifacts'}: ${size(c.bytes)}${c.complete ? '' : ` (measured at least ${size(c.measuredBytes)})`}`),
     `  Largest safe cleanup candidates: ${disk.cleanupCandidates.length || 'none proven'}`,
     ...disk.cleanupCandidates.map(c => `    ${c.job}: ${size(c.bytes)} — ${c.path} (${c.reason})`),
-    '  Inspect details: phm fleet status --json'];
+    '  Inspect details: phm fleet status --json',
+    '  Preview archived result cleanup: phm disk-maint --only job-artifacts --json'];
 }

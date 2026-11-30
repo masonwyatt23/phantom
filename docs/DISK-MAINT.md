@@ -61,9 +61,14 @@ and the apply report's `freedBytes` attribute every byte to one of:
   in the installed publisher.
 - `job-artifacts`: archived dispatcher results (`JOB.publish.prev-<timestamp>`)
   older than 45 days for jobs whose latest attempt finished and merged. A
-  surviving workspace, base, dispatch or reap marker keeps the artifact;
+  surviving workspace, base, lease marker, queued job, keep entry or live
+  process keeps the artifact. New claims invalidate earlier completion;
   completion and activity are checked again before deletion. Missing or
-  damaged ledger evidence keeps it too. Current publish results are retained.
+  damaged activity or ledger evidence keeps it too. Current publish results
+  are retained, as are hard links and paths resolving into protected storage.
+  `phm fleet status` lists eligible archives with their logical bytes.
+  Preview with `phm disk-maint --only job-artifacts --json`; add `--apply`
+  to reclaim them. Reported bytes are logical sizes, not physical savings.
 - `bridge-targets`: `~/.ashlr-runs/repos/<key>/target` build output quiet
   for 30 days.
 - `venvs` (gated): side-project `.venv` trees with `pyvenv.cfg` quiet for 14

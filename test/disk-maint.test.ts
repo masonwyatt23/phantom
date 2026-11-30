@@ -3,7 +3,7 @@
  * class attributes and frees the bytes it claims. Uses real temp trees like
  * the steward tests; git worktree removal goes through an injected runner.
  */
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
@@ -14,6 +14,7 @@ import { protectedReason, protectedRoots, resolveMaintRoots } from '../src/core/
 import { diskMaintSchedule } from '../src/core/disk-maint/schedule.js';
 import { readWorktreePulls } from '../src/core/disk-maint/worktree-evidence.js';
 import { cmdDiskMaint, formatDiskMaint } from '../src/cli/disk-maint.js';
+import { readFleetDiskAttribution, formatFleetDiskAttribution } from '../src/core/fleet/disk-attribution.js';
 
 const NOW = Date.parse('2026-11-01T12:00:00Z');
 const DAY = 86_400_000;
@@ -694,7 +695,7 @@ describe('completed job artifacts', () => {
         .toMatchObject({ status: 'unknown', neededBytes: null, estimatedShortfallBytes: null });
     }
     for (const over of [{ readJobs: async () => ({ state: 'degraded' as const, text: '' }) },
-      { readJobs: HEALTHY(completed + '{bad\n') },
+      { readJobs: HEALTHY(completed + '{bad\n') }, { deadlineMs: 0 },
       { only: new Set<'caches'>(['caches']) }]) {
       expect((await planDiskMaint({ ...deps, freeBytes: () => 115e9, ...over })).reclaimAdvice)
         .toMatchObject({ status: 'unknown', candidateBytes: null, estimatedShortfallBytes: null });
@@ -708,12 +709,21 @@ describe('completed job artifacts', () => {
 
   it('reclaims an old archived result only after completion, reporting bytes and current free space', async () => {
     const path = file(artifact, 2048, 60);
-    const plan = await planDiskMaint(baseDeps({ readJobs: HEALTHY(completed), only: new Set(['job-artifacts']) }));
+    const current = file('.ashlr-runs/RQ-DONE.publish', 32, 60);
+    const deps = baseDeps({ readJobs: HEALTHY(completed), only: new Set(['job-artifacts']) });
+    const plan = await planDiskMaint(deps);
     expect(plan.classes[0]!.candidates).toHaveLength(1);
-    const result = await applyDiskMaint(plan, { roots, readJobs: HEALTHY(completed), freeBytes: () => 123e9 });
+    const attribution = await readFleetDiskAttribution({ home, maintRoots: roots, now: NOW,
+      readJobs: deps.readJobs, readWorktreeProcesses: deps.readWorktreeProcesses, ps: () => '', wantGit: false });
+    expect(attribution.cleanupCandidates).toEqual([expect.objectContaining({ path, bytes: 2048, kind: 'job-artifact' })]);
+    expect(formatFleetDiskAttribution(attribution).join('\n')).toContain('phm disk-maint --only job-artifacts --json');
+    expect(existsSync(path)).toBe(true);
+    const result = await applyDiskMaint(plan, { ...deps, freeBytes: () => 123e9 });
     expect(existsSync(path)).toBe(false);
+    expect(readFileSync(current)).toEqual(Buffer.alloc(32, 7));
     expect(result.totals.freedBytes).toBe(2048);
     expect(result.freeGb).toBe(123);
+    expect((await applyDiskMaint(plan, deps)).totals).toMatchObject({ done: 0, freedBytes: 0, refusals: 1 });
   });
 
   it('reads completion evidence in the jobs-ledger dialect', async () => {
@@ -741,6 +751,7 @@ describe('completed job artifacts', () => {
     file(artifact, 2048, 60);
     file('.ashlr-runs/RQ-DONE.publish.prev-124', 100, 1);
     for (const marker of ['.ashlr-runs/RQ-DONE.base', '.ashlr-runs/queue/run/RQ-DONE.dispatched',
+      '.ashlr-runs/queue/run/RQ-DONE.batched', '.ashlr-runs/queue/run/RQ-DONE.pid', '.ashlr-runs/queue/run/RQ-DONE.bundle-wt',
       '.ashlr-runs/queue/run/RQ-DONE.reaping', '.ashlr-runs/wt/RQ-DONE', 'Projects/ashlrai/wt/RQ-DONE']) {
       const path = file(marker, 1, 1);
       const plan = await planDiskMaint(baseDeps({ readJobs: HEALTHY(completed), only: new Set(['job-artifacts']), freeBytes: () => 115e9 }));
@@ -748,20 +759,56 @@ describe('completed job artifacts', () => {
       expect(plan.reclaimAdvice).toMatchObject({ status: 'insufficient', candidateBytes: 0, estimatedShortfallBytes: 35e9 });
       rmSync(path);
     }
-    for (const text of [completed + jobsText([{ job: 'RQ-DONE', event: 'launch' }]), completed + '{bad\n']) {
+    for (const text of [...['launch', 'claim', 'batch_claim'].map(event => completed + jobsText([{ job: 'RQ-DONE', event }])), completed + '{bad\n']) {
       const plan = await planDiskMaint(baseDeps({ readJobs: HEALTHY(text), only: new Set(['job-artifacts']) }));
       expect(plan.classes[0]!.candidates).toHaveLength(0);
     }
+  });
+
+  it.each(['queue', 'keep', 'process', 'unknown', 'claim', 'batch_claim', 'worktree'] as const)('retains archives when %s evidence changes after preview', async kind => {
+    const path = file(artifact, 2048, 60);
+    const deps = baseDeps({ readJobs: HEALTHY(completed), only: new Set(['job-artifacts']) });
+    const plan = await planDiskMaint(deps);
+    expect(plan.classes[0]!.candidates).toHaveLength(1);
+    if (kind === 'queue' || kind === 'keep') {
+      const marker = file(`.ashlr-runs/queue/${kind === 'queue' ? 'ready.tsv' : 'keep.txt'}`, 0, 0);
+      writeFileSync(marker, 'RQ-DONE\n');
+    } else if (kind === 'claim' || kind === 'batch_claim') deps.readJobs = HEALTHY(completed + jobsText([{ job: 'RQ-DONE', event: kind }]));
+    else if (kind === 'worktree') dir('Projects/ashlrai/wt/RQ-DONE', 60);
+    else deps.readWorktreeProcesses = async () => kind === 'unknown' ? null : { argv: '', cwd: `n${roots.wtDir}/RQ-DONE/src\n` };
+    const fresh = await planDiskMaint(deps);
+    expect(fresh.classes[0]!.candidates).toEqual([]);
+    if (kind === 'unknown') expect(fresh.reclaimAdvice.candidateBytes).toBeNull();
+    const attribution = await readFleetDiskAttribution({ home, maintRoots: roots, now: NOW,
+      readJobs: deps.readJobs, readWorktreeProcesses: deps.readWorktreeProcesses, ps: () => '', wantGit: false });
+    expect(attribution.cleanupCandidates.filter(c => c.kind === 'job-artifact')).toEqual([]);
+    expect((await applyDiskMaint(plan, deps)).totals).toMatchObject({ freedBytes: 0, refusals: 1 });
+    expect(readFileSync(path)).toEqual(Buffer.alloc(2048, 7));
+  });
+
+  it.each(['hard-link', 'parent-symlink'] as const)('preserves protected data after a %s is added', async kind => {
+    const path = file(artifact, 2048, 60);
+    const deps = baseDeps({ readJobs: HEALTHY(completed), only: new Set(['job-artifacts']) });
+    const plan = await planDiskMaint(deps);
+    const protectedDir = dir('Documents', 0);
+    if (kind === 'hard-link') linkSync(path, join(protectedDir, 'saved'));
+    else {
+      renameSync(roots.runsDir, join(protectedDir, 'saved'));
+      symlinkSync(join(protectedDir, 'saved'), roots.runsDir);
+    }
+    expect((await planDiskMaint(deps)).classes[0]!.candidates).toEqual([]);
+    expect((await applyDiskMaint(plan, deps)).totals).toMatchObject({ freedBytes: 0, refusals: 1 });
+    expect(readFileSync(path)).toEqual(Buffer.alloc(2048, 7));
   });
 
   it('rechecks activity and ledger at apply time and fails closed', async () => {
     const path = file(artifact, 2048, 60);
     const plan = await planDiskMaint(baseDeps({ readJobs: HEALTHY(completed), only: new Set(['job-artifacts']) }));
     file('.ashlr-runs/queue/run/RQ-DONE.dispatched', 1, 1);
-    expect((await applyDiskMaint(plan, { roots, readJobs: HEALTHY(completed) })).totals.refusals).toBe(1);
+    expect((await applyDiskMaint(plan, baseDeps({ readJobs: HEALTHY(completed) }))).totals.refusals).toBe(1);
     rmSync(join(home, '.ashlr-runs/queue/run/RQ-DONE.dispatched'));
-    expect((await applyDiskMaint(plan, { roots, readJobs: HEALTHY(completed + jobsText([{ job: 'RQ-DONE', event: 'launch' }])) })).totals.refusals).toBe(1);
-    expect((await applyDiskMaint(plan, { roots, readJobs: async () => ({ state: 'degraded', text: '' }) })).totals.refusals).toBe(1);
+    expect((await applyDiskMaint(plan, baseDeps({ readJobs: HEALTHY(completed + jobsText([{ job: 'RQ-DONE', event: 'launch' }])) }))).totals.refusals).toBe(1);
+    expect((await applyDiskMaint(plan, baseDeps({ readJobs: async () => ({ state: 'degraded', text: '' }) }))).totals.refusals).toBe(1);
     expect(existsSync(path)).toBe(true);
   });
 });
@@ -770,7 +817,7 @@ describe('cli', () => {
   const run = async (argv: string[], planDeps: MaintDeps = {}) => {
     const logs: string[] = [];
     const errors: string[] = [];
-    const code = await cmdDiskMaint(argv, { roots, now: NOW, plan: planDeps, output: { log: s => logs.push(s), error: s => errors.push(s) } });
+    const code = await cmdDiskMaint(argv, { ...planDeps, roots, now: NOW, plan: planDeps, output: { log: s => logs.push(s), error: s => errors.push(s) } });
     return { code, logs, errors };
   };
 
@@ -867,6 +914,21 @@ describe('cli', () => {
     const applied = await run(['--apply', '--json', '--only', 'job-artifacts'], deps);
     expect(applied.code).toBe(0);
     expect(JSON.parse(applied.logs.join('')).reclaimAdvice).toBeNull();
+  });
+
+  it('previews and reclaims an archive through the same JSON command', async () => {
+    const path = file('.ashlr-runs/RQ-DONE.publish.prev-123', 2048, 60);
+    const deps = baseDeps({ readJobs: HEALTHY(jobsText([
+      { job: 'RQ-DONE', event: 'finish' }, { job: 'RQ-DONE', event: 'outcome', state: 'MERGED' },
+    ])) });
+    const preview = await run(['--only', 'job-artifacts', '--json'], deps);
+    expect(preview.code).toBe(0);
+    expect(JSON.parse(preview.logs[0]!).totals).toMatchObject({ candidates: 1, bytes: 2048, complete: true });
+    expect(existsSync(path)).toBe(true);
+    const applied = await run(['--only', 'job-artifacts', '--json', '--apply'], deps);
+    expect(applied.code).toBe(0);
+    expect(JSON.parse(applied.logs[0]!).totals).toMatchObject({ freedBytes: 2048, failures: 0 });
+    expect(existsSync(path)).toBe(false);
   });
 });
 
