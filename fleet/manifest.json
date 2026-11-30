@@ -11,6 +11,7 @@
   },
   "files": [
     { "src": "contrib/mac/process_snapshot.py", "root": "runs-bin", "class": "managed", "note": "installed before its dispatcher consumer" },
+    { "src": "contrib/mac/lane_placement.py", "root": "runs-bin", "class": "managed", "note": "load-gate placement room arithmetic (RQ-LOADGATE-PLACEMENT-1); installed with its snapshot peer" },
     { "src": "contrib/mac/work_market.py", "root": "runs-bin", "class": "managed", "note": "capability routing; Security re-pin before live install" },
     { "src": "contrib/mac/session_handoff.py", "root": "runs-bin", "class": "managed", "note": "advisory handoff pointers; Security re-pin with dispatcher before live install" },
     { "src": "contrib/mac/queue_gate.py", "root": "runs-bin", "class": "managed", "note": "required sibling import of dispatchd.py and restock.py" },
@@ -24,6 +25,7 @@
     { "src": "contrib/mac/dispatchd.py", "root": "runs-bin", "class": "managed", "note": "per-tick supervisor; Security re-pin before live install" },
     { "src": "contrib/mac/concurrency.py", "root": "runs-bin", "class": "managed" },
     { "src": "contrib/mac/batcher.py", "root": "runs-bin", "class": "managed" },
+    { "src": "contrib/mac/rebase_order.py", "root": "runs-bin", "class": "managed", "note": "rebase batch ordering (RQ-SWE3-REBASEORDER-1); sibling import of batcher.py" },
     { "src": "contrib/mac/local_job.py", "root": "runs-bin", "class": "managed" },
     { "src": "contrib/mac/restock.py", "root": "runs-bin", "class": "managed", "note": "queue restocker; Security re-pin before live install" },
     { "src": "contrib/mac/launch_precheck.py", "root": "runs-bin", "class": "managed" },
@@ -39,6 +41,7 @@
     { "src": "contrib/mac/host_session_observation.py", "root": "runs-bin", "class": "manual" },
     { "src": "contrib/mac/host_session_disk_cache.py", "root": "runs-bin", "class": "manual" },
     { "src": "contrib/mac/host_pressure_admission.py", "root": "runs-bin", "class": "manual", "note": "surgical host patch module" },
+    { "src": "contrib/mac/main-guardian.py", "root": "runs-bin", "class": "manual", "sha256": "91155c276cd179a8d5ab2112c79a7a1f38f707ddfbf6dc1834015ae7279b156f", "note": "main guardian (launchd ai.ashlr.main-guardian); repo mirror = live script + reviewed FIXUP-CI dedup/escalation change (RQ-GUARDIANRECOVERYQ8); pin is the live digest recorded 2026-11-06, so pin-mismatch means the live file moved and the mirror must be rebased before adoption" },
     { "src": "contrib/mac/publish.sh", "root": "runs-bin", "class": "pinned", "note": "GATES v3 secret gate; ops installs the pinned copy; repo is a reviewable mirror" },
     { "src": "contrib/mac/integrated-merge.py", "root": "runs-bin", "class": "pinned", "note": "host-installed only after independent review + digest pin" },
     { "src": "contrib/mac/release-autorun.sh", "root": "runs-bin", "class": "pinned", "note": "release observer; digest-pinned host adoption" },

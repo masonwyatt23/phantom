@@ -55,6 +55,50 @@ count is limited to the tail, not necessarily the entire 24-hour period.
 3. **Repair time** is tracked via `~/.ashlr/guardian.jsonl` and
    `~/.ashlr/jobs-finished.jsonl` so slow repairs surface in `main-health`.
 
+## Nightly CI repairs (FIXUP-CI)
+
+Every ~25 minutes the guardian also scans the latest Actions run of each
+workflow on each default branch. A failed run queues one `FIXUP-CI` repair.
+
+**One active repair per failure.** The failure's identity is the repo plus the
+workflow name. While a repair for that identity is queued, running, awaiting
+publication, or has an open fix PR, every later failed run reuses it: the
+guardian never queues a second repair for the same failure. Unreadable or
+incomplete evidence (a held publication, an unavailable PR status) keeps the
+repair active rather than guessing, so uncertainty cannot create a duplicate.
+
+**Failed repairs escalate.** Only proof of failure counts: a published EMPTY
+result, a PR closed without merging, or a finish with no publication long past.
+The first repair runs at `work` tier. When it fails, the next repair is
+admitted at `frontier` tier. After two failed repairs the failure holds for
+review instead of a third identical job: an incident is written once, the
+status table shows the hold, and an operator (or an agent acting for one)
+decides whether to retry, re-diagnose, or accept it. A job killed by a usage
+limit before doing any work keeps its retry slot: it re-runs at the same tier
+without consuming an attempt, and a bounded retry chain escalates rather than
+looping forever.
+
+**Resolved failures clear their state.** When the workflow's latest run is
+green again, the failure's repair state (attempts, job list, holds, cached PR
+evidence) is deleted from `guardian/state.json` and a `RESOLVED CI` incident
+is recorded. A scan that cannot read the run list clears nothing: only
+positive evidence of green resolves a failure.
+
+The per-repo state lives in `ci_fixes` inside `guardian/state.json`, keyed by
+workflow name (`jobs`, `attempts`, `wait`, `review`, `phases`), and
+`ashlr fleet main-health --json` keeps reporting the `ci_red` list. In the
+status table each red workflow carries its repair's current wait, for example
+`Nightly Coverage#1234 (PR open; awaiting merge)`.
+
+The guardian script is mirrored in the repo at `contrib/mac/main-guardian.py`
+(manifest class `manual`, pinned to the live digest recorded 2026-11-06). The
+live `~/.ashlr-runs/bin/main-guardian.py` is unchanged by this mirror: adoption
+is a separate reviewed operator step, and `python3 fleet/sync.py --json`
+reports the drift (the mirror minus the live file) plus a `pin-mismatch` if
+the live file has moved since the pin. The staged publication-aware and
+durability candidates from 2026-11-06 remain separate follow-ons that must be
+rebased onto this mirror before any adoption.
+
 ## Revert behavior
 
 Guardian failures do not auto-revert. A `fail` result records the reason
