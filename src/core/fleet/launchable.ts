@@ -13,12 +13,14 @@
  * On top of that the launch-specific fences apply: jobs marked `drop` or
  * `defer` in queue/skipped-empty.tsv never launch, filler rows wait while
  * queue/FILLER_HOLD exists, and a row whose prompt file is absent cannot
- * start. Each job contributes supply once, using its first surviving row.
+ * start. Jobs whose recent finishes were empty or transient failures wait out
+ * the bounded backoff of empty-backoff.ts and are listed in `backedOff`. Each job contributes supply once, using its first surviving row.
  * `free` counts against the launch target — the configured target
  * tightened by the controller's effective_target shed — so a shed lane has
  * no phantom room.
  */
 import { dispatcherAdmissionHeadroom, laneLaunchTarget } from './lane-launch-target.js';
+import { planEmptyBackoff, type EmptyBackoffDecision } from './empty-backoff.js';
 import { FILLER_ID } from './lane-starve.js';
 import { parseReadyMarketRows } from './unfed-market.js';
 
@@ -37,6 +39,8 @@ export interface LaunchablePlan {
   lanes: LaunchableLane[];
   /** Lane-open rows whose prompt file exists — shared supply any lane may take. */
   openRows: number;
+  /** Ready jobs held back by empty-finish backoff (wait or drop), most recent plan; they are not counted as launchable. */
+  backedOff: EmptyBackoffDecision[];
 }
 
 export interface LaunchableInputs {
@@ -48,6 +52,10 @@ export interface LaunchableInputs {
   routerQueue?: string | null;
   /** queue/skipped-empty.tsv text; '' when absent. */
   skippedEmpty?: string | null;
+  /** metrics/jobs.jsonl text; jobs that keep finishing empty wait out a bounded backoff. Null or absent: no backoff. */
+  jobsLedger?: string | null;
+  /** Clock for the backoff windows; defaults to now. */
+  now?: number;
 }
 
 export interface LaunchableOptions {
@@ -101,15 +109,19 @@ export async function planLaunchable(
   }
   const excluded = dropDeferIds(inputs.skippedEmpty);
   const fillerHold = options.fillerHold === true;
+  const backoff = planEmptyBackoff(inputs.jobsLedger ?? null, inputs.now ?? Date.now());
+  const backedOff = new Map<string, EmptyBackoffDecision>();
   const countedJobs = new Set<string>();
   let openRows = 0;
   for (const row of parseReadyMarketRows(inputs.readyTsv, inputs.routerQueue).rows) {
     if (countedJobs.has(row.id) || excluded.has(row.id) || (fillerHold && FILLER_ID.test(row.id))) continue;
     if (!(await options.promptExists(row.prompt))) continue;
     countedJobs.add(row.id);
+    const held = backoff.get(row.id);
+    if (held && held.action !== 'launch') { backedOff.set(row.id, held); continue; }
     if (row.hint === null) { openRows++; continue; }
     const entry = lanes.get(row.hint);
     if (entry !== undefined) entry.launchable++;
   }
-  return { lanes: [...lanes.values()].sort((a, b) => a.lane.localeCompare(b.lane)), openRows };
+  return { lanes: [...lanes.values()].sort((a, b) => a.lane.localeCompare(b.lane)), openRows, backedOff: [...backedOff.values()] };
 }
