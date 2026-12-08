@@ -2516,7 +2516,21 @@ and `areas_known`/`areas` over the session's recorded member count and
 the claim's source-area labels; and `experiment_arms_known`/
 `experiment_arms` over the recorded `(ab, arm)` cells with a missing
 half null — advisory context never folded into the weight, every
-tally null or zero when no member recorded that evidence. The report
+tally null or zero when no member recorded that evidence. Each cohort
+also reports `usage_known`/`usage` and `diff_size_known`/`diff_size` —
+the recorded resource and work-size evidence the outcome fold already
+joined, the same per-group figures `router.weight-proposals` carries:
+`usage` keeps per-signal coverage and means for `tokens_total` plus its
+in/out/cache breakdown under the token-mix validity rule (a total-only
+recording keeps `tokens_known` but no mix evidence), the Devin lane's
+`acus`, the reward-signals `pool_pct_used` join, the job-cost-model
+`modeled_cost_usd` join, the eval lane-scores `passk` score and the
+bounded `usage_missing` capture-gap count — different units that never
+sum with one another or with `cost_usd` — and `diff_size` keeps
+coverage and means for the finish row's recorded `diff_files`/
+`diff_lines` (`diff_lines` null when untracked files made the total
+unmeasurable). Advisory context never folded into the weight, each
+block null when no member recorded that family's evidence. The report
 also carries the outside-PR community-seat
 tallies an optional `communitySeats` read supplies — an
 `OutsidePrCommunitySeatsRead` (`readOutsidePrCommunitySeats` over

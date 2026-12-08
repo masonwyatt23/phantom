@@ -113,6 +113,18 @@ import {
 // lanes the market read as saturated, slow or costly reads
 // differently than one built on lanes it read as free. The same
 // per-group figures router.weight-proposals carries, advisory only —
+// none of it feeds the weight. Two further advisory blocks carry the
+// recorded resource and work-size evidence the outcome fold already
+// joined, folded here over every member outcome like the composition
+// evidence — the same per-group figures router.weight-proposals
+// carries: `usage` keeps per-signal coverage and means for the
+// finish row's usage block (tokens_total plus its in/out/cache
+// breakdown under the token-mix validity rule, acus, the bounded
+// usage_missing capture-gap label), the reward-signals pool_pct_used
+// join, the job-cost-model modeled_cost_usd join and the eval
+// lane-scores passk score — different units that never sum with one
+// another or with cost_usd — and `diff_size` keeps coverage and means
+// for the finish row's recorded diff_files/diff_lines. Advisory only —
 // none of it feeds the weight.
 
 export const ROUTER_TUNE_REPORT_SCHEMA = 'router.tune.report.v1';
@@ -580,6 +592,93 @@ export interface RouterTuneCohort {
    */
   experiment_arms_known: number;
   experiment_arms: { ab: string | null; arm: string | null; jobs: number }[] | null;
+  /**
+   * Member outcomes carrying any recorded usage evidence — the finish
+   * row's usage block the outcome fold already joined (the
+   * `tokens_total` figure and its `tokens_in`/`tokens_out`/
+   * `tokens_cache_read`/`tokens_cache_write` breakdown, the Devin
+   * lane's billed `acus`, and the bounded `usage_missing`
+   * capture-gap label) plus the side-ledger joins behind
+   * `pool_pct_used` (reward-signals `cost.pctUsedDelta`),
+   * `modeled_cost_usd` (job-cost-model `modeledValueUsd`) and `passk`
+   * (the eval lane-scores projection's pass^k for the outcome's
+   * lane+model pair). `usage` keeps each signal's own coverage and
+   * mean — tokens, ACUs, pool percentage points, modeled USD and
+   * pass^k are different units that never sum with one another or
+   * with `cost_usd` — folded here over every member outcome like the
+   * composition evidence. The token shares apply the token-mix fold's
+   * validity rule, so a recording that carried only `tokens_total`
+   * keeps `tokens_known` coverage but no mix evidence, and
+   * `usage_missing_known` counts members whose capture-gap label
+   * recorded why usage stayed unknowable. The same per-group figures
+   * router.weight-proposals carries — advisory context that never
+   * feeds the weight. The block is null when no member recorded
+   * usage evidence, never zero-filled.
+   */
+  usage_known: number;
+  usage: {
+    /** Member outcomes whose standing finish recorded a `tokens_total` figure. */
+    tokens_known: number;
+    /** Mean recorded tokens_total; null when none recorded. */
+    tokens_total_mean: number | null;
+    /**
+     * Member outcomes whose recorded token breakdown passed the
+     * token-mix validity rule — all four figures present,
+     * non-negative, a positive `tokens_total` and
+     * `cache_read + cache_write <= tokens_in`.
+     */
+    token_mix_known: number;
+    /** Mean fresh-input share `(tokens_in - cache_read - cache_write) / tokens_total`; null when token_mix_known is 0. */
+    token_fresh_input_share_mean: number | null;
+    /** Mean cache-read share `tokens_cache_read / tokens_total`; null when token_mix_known is 0. */
+    token_cache_read_share_mean: number | null;
+    /** Mean cache-write share `tokens_cache_write / tokens_total`; null when token_mix_known is 0. */
+    token_cache_write_share_mean: number | null;
+    /** Mean output share `tokens_out / tokens_total`; null when token_mix_known is 0. */
+    token_output_share_mean: number | null;
+    /** Member outcomes whose standing finish recorded an `acus` figure — the Devin lane's billed ACU spend. */
+    acus_known: number;
+    /** Mean recorded acus; null when none recorded. A different unit than cost_usd — never summed with it. */
+    acus_mean: number | null;
+    /** Member outcomes whose reward-signals join recorded a `pool_pct_used` figure — subscription-pool percentage points consumed. */
+    pool_pct_used_known: number;
+    /** Mean recorded pool_pct_used; null when none recorded. A different unit than cost_usd and acus — never summed with either. */
+    pool_pct_used_mean: number | null;
+    /** Member outcomes whose job-cost-model join recorded a `modeled_cost_usd` figure — a modeled estimate, never billed spend. */
+    modeled_cost_known: number;
+    /** Mean recorded modeled_cost_usd; null when none recorded. A modeled estimate in a different unit — never summed with the cost figures. */
+    modeled_cost_usd_mean: number | null;
+    /** Member outcomes whose lane+model pair resolved a recorded eval pass^k score. */
+    passk_known: number;
+    /** Mean recorded passk; null when none recorded. */
+    passk_mean: number | null;
+    /** Member outcomes carrying a recorded `usage_missing` capture-gap label. */
+    usage_missing_known: number;
+  } | null;
+  /**
+   * Member outcomes carrying a recorded diff size — the finish row's
+   * `job_diff_metrics` file count and line total the outcome fold
+   * joined as `diff_files`/`diff_lines` (`diff_lines` stays null when
+   * untracked files made the total unmeasurable — recorded unknown,
+   * never a partial sum). `diff_size` keeps each figure's own
+   * coverage and mean: how large the cohort's recorded diffs were is
+   * context for reading its merge rate — bigger diffs draw more
+   * review and queue friction — the same per-group figures
+   * router.weight-proposals carries, folded here over every member
+   * outcome. Advisory only — none of it feeds the weight. The block
+   * is null when no member recorded diff evidence, never zero-filled.
+   */
+  diff_size_known: number;
+  diff_size: {
+    /** Member outcomes whose standing finish recorded a `diff_files` count. */
+    files_known: number;
+    /** Mean recorded diff_files; null when none recorded. */
+    files_mean: number | null;
+    /** Member outcomes whose standing finish recorded a `diff_lines` total. */
+    lines_known: number;
+    /** Mean recorded diff_lines; null when none recorded — untracked-file rows keep null coverage, never a partial sum. */
+    lines_mean: number | null;
+  } | null;
   weight: number | null;
   status: RouterTuneStatus;
 }
@@ -897,6 +996,28 @@ interface CohortAcc {
   areaLabels: Map<string, number>;
   experimentArmsKnown: number;
   experimentArmCells: Map<string, ExperimentArmCell>;
+  usageKnown: number;
+  usageTokensKnown: number;
+  usageTokensSum: number;
+  usageMixKnown: number;
+  usageFreshSum: number;
+  usageReadSum: number;
+  usageWriteSum: number;
+  usageOutSum: number;
+  usageAcusKnown: number;
+  usageAcusSum: number;
+  usagePoolPctKnown: number;
+  usagePoolPctSum: number;
+  usageModeledKnown: number;
+  usageModeledSum: number;
+  usagePasskKnown: number;
+  usagePasskSum: number;
+  usageMissingKnown: number;
+  diffSizeKnown: number;
+  diffFilesKnown: number;
+  diffFilesSum: number;
+  diffLinesKnown: number;
+  diffLinesSum: number;
 }
 
 const cohortKey = (workClass: string | null, lane: string): string =>
@@ -948,6 +1069,14 @@ function accumulate(acc: Map<string, CohortAcc>, workClass: string | null, lane:
     batchMembers: 0, batchSizeKnown: 0, batchSizeSum: 0,
     areasKnown: 0, areaLabels: new Map(),
     experimentArmsKnown: 0, experimentArmCells: new Map(),
+    usageKnown: 0, usageTokensKnown: 0, usageTokensSum: 0,
+    usageMixKnown: 0, usageFreshSum: 0, usageReadSum: 0, usageWriteSum: 0, usageOutSum: 0,
+    usageAcusKnown: 0, usageAcusSum: 0,
+    usagePoolPctKnown: 0, usagePoolPctSum: 0,
+    usageModeledKnown: 0, usageModeledSum: 0,
+    usagePasskKnown: 0, usagePasskSum: 0, usageMissingKnown: 0,
+    diffSizeKnown: 0, diffFilesKnown: 0, diffFilesSum: 0,
+    diffLinesKnown: 0, diffLinesSum: 0,
   };
   c.attempts++;
   // Decision-fidelity coverage counts ride the same member set: the
@@ -1182,6 +1311,48 @@ function accumulate(acc: Map<string, CohortAcc>, workClass: string | null, lane:
     cell.jobs++;
     c.experimentArmCells.set(cellKey, cell);
   }
+  // Usage and cost evidence: the recorded resource figures the outcome
+  // fold already joined — the finish row's usage block (tokens_total
+  // with its in/out/cache breakdown, acus, the bounded usage_missing
+  // capture-gap label), the reward-signals pool_pct_used join, the
+  // job-cost-model modeled_cost_usd join and the eval lane-scores
+  // passk score — folded here over every member outcome like the
+  // composition evidence, the same per-group figures
+  // router.weight-proposals carries. Each signal keeps its own
+  // coverage and unit — tokens, ACUs, pool percentage points, modeled
+  // USD and pass^k never sum with one another or with cost_usd — and
+  // the token shares apply the token-mix fold's validity rule, so a
+  // recording that carried only tokens_total keeps tokens coverage
+  // but no mix evidence. Advisory only — none of it feeds the weight.
+  if (o.tokens_total !== null) { c.usageTokensKnown++; c.usageTokensSum += o.tokens_total; }
+  if (o.tokens_in !== null && o.tokens_out !== null && o.tokens_cache_read !== null && o.tokens_cache_write !== null
+      && o.tokens_in >= 0 && o.tokens_out >= 0 && o.tokens_cache_read >= 0 && o.tokens_cache_write >= 0
+      && o.tokens_total !== null && o.tokens_total > 0 && o.tokens_cache_read + o.tokens_cache_write <= o.tokens_in) {
+    c.usageMixKnown++;
+    c.usageFreshSum += (o.tokens_in - o.tokens_cache_read - o.tokens_cache_write) / o.tokens_total;
+    c.usageReadSum += o.tokens_cache_read / o.tokens_total;
+    c.usageWriteSum += o.tokens_cache_write / o.tokens_total;
+    c.usageOutSum += o.tokens_out / o.tokens_total;
+  }
+  if (o.acus !== null) { c.usageAcusKnown++; c.usageAcusSum += o.acus; }
+  if (o.pool_pct_used !== null) { c.usagePoolPctKnown++; c.usagePoolPctSum += o.pool_pct_used; }
+  if (o.modeled_cost_usd !== null) { c.usageModeledKnown++; c.usageModeledSum += o.modeled_cost_usd; }
+  if (o.passk !== null) { c.usagePasskKnown++; c.usagePasskSum += o.passk; }
+  if (o.usage_missing !== null) c.usageMissingKnown++;
+  if (o.tokens_total !== null || o.tokens_in !== null || o.tokens_out !== null
+      || o.tokens_cache_read !== null || o.tokens_cache_write !== null
+      || o.acus !== null || o.pool_pct_used !== null || o.modeled_cost_usd !== null
+      || o.passk !== null || o.usage_missing !== null) c.usageKnown++;
+  // Diff-size evidence: the finish row's recorded job_diff_metrics
+  // file count and line total — how large the cohort's recorded diffs
+  // were is context for reading its merge rate, the same per-group
+  // figures router.weight-proposals carries, folded here over every
+  // member outcome. diff_lines stays null when untracked files made
+  // the total unmeasurable — recorded unknown, never a partial sum.
+  // Advisory only — none of it feeds the weight.
+  if (o.diff_files !== null) { c.diffFilesKnown++; c.diffFilesSum += o.diff_files; }
+  if (o.diff_lines !== null) { c.diffLinesKnown++; c.diffLinesSum += o.diff_lines; }
+  if (o.diff_files !== null || o.diff_lines !== null) c.diffSizeKnown++;
   acc.set(key, c);
 }
 
@@ -1399,6 +1570,32 @@ export async function tuneRouterWeights(opts: RouterTuneOptions = {}): Promise<R
       areas: c.areasKnown === 0 ? null : topJobs(c.areaLabels, 'area'),
       experiment_arms_known: c.experimentArmsKnown,
       experiment_arms: rankArmCells(c.experimentArmCells),
+      usage_known: c.usageKnown,
+      usage: c.usageKnown === 0 ? null : {
+        tokens_known: c.usageTokensKnown,
+        tokens_total_mean: c.usageTokensKnown === 0 ? null : r6(c.usageTokensSum / c.usageTokensKnown),
+        token_mix_known: c.usageMixKnown,
+        token_fresh_input_share_mean: c.usageMixKnown === 0 ? null : r6(c.usageFreshSum / c.usageMixKnown),
+        token_cache_read_share_mean: c.usageMixKnown === 0 ? null : r6(c.usageReadSum / c.usageMixKnown),
+        token_cache_write_share_mean: c.usageMixKnown === 0 ? null : r6(c.usageWriteSum / c.usageMixKnown),
+        token_output_share_mean: c.usageMixKnown === 0 ? null : r6(c.usageOutSum / c.usageMixKnown),
+        acus_known: c.usageAcusKnown,
+        acus_mean: c.usageAcusKnown === 0 ? null : r6(c.usageAcusSum / c.usageAcusKnown),
+        pool_pct_used_known: c.usagePoolPctKnown,
+        pool_pct_used_mean: c.usagePoolPctKnown === 0 ? null : r6(c.usagePoolPctSum / c.usagePoolPctKnown),
+        modeled_cost_known: c.usageModeledKnown,
+        modeled_cost_usd_mean: c.usageModeledKnown === 0 ? null : r6(c.usageModeledSum / c.usageModeledKnown),
+        passk_known: c.usagePasskKnown,
+        passk_mean: c.usagePasskKnown === 0 ? null : r6(c.usagePasskSum / c.usagePasskKnown),
+        usage_missing_known: c.usageMissingKnown,
+      },
+      diff_size_known: c.diffSizeKnown,
+      diff_size: c.diffSizeKnown === 0 ? null : {
+        files_known: c.diffFilesKnown,
+        files_mean: c.diffFilesKnown === 0 ? null : r6(c.diffFilesSum / c.diffFilesKnown),
+        lines_known: c.diffLinesKnown,
+        lines_mean: c.diffLinesKnown === 0 ? null : r6(c.diffLinesSum / c.diffLinesKnown),
+      },
       weight,
       status,
     };

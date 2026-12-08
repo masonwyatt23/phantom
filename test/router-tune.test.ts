@@ -1012,6 +1012,99 @@ describe('tuneRouterWeights', () => {
     expect(byLane['lane-a']!.status).toBe('proposed');
   });
 
+  it('tallies recorded usage, cost and diff-size evidence per cohort without feeding the weight', async () => {
+    // The token/acus/usage_missing figures and the diff_files/diff_lines
+    // pair ride the finish rows' usage block the outcome fold already
+    // joined; pool_pct_used joins the ASHLR-home reward-signals ledger,
+    // modeled_cost_usd the runs-dir job-cost-model ledger and passk the
+    // eval lane-scores projection — the test points ASHLR_HOME at a
+    // scratch install carrying both side ledgers.
+    const root = mkdtempSync(join(tmpdir(), 'router-tune-'));
+    roots.push(root);
+    const ashlar = join(root, 'ashlr');
+    mkdirSync(join(root, 'metrics'), { recursive: true });
+    mkdirSync(join(ashlar, 'metrics'), { recursive: true });
+    mkdirSync(join(ashlar, 'eval', 'passk'), { recursive: true });
+    const finishRow = (id: string, lane: string, fields: Record<string, unknown>): string =>
+      JSON.stringify({ job: id, lane, event: 'finish', ts: '2026-11-17T00:50:00Z', ...fields });
+    const jobs = [
+      // u1: a fully-recorded finish — valid token mix, acus, diff size.
+      job('u1', 'lane-a', true, { model: 'm1' }),
+      finishRow('u1', 'lane-a', { tokens_total: 1000, tokens_in: 800, tokens_out: 200, tokens_cache_read: 300, tokens_cache_write: 100, acus: 2, diff_files: 3, diff_lines: 120 }),
+      // u2: a second valid mix plus acus and diff size.
+      job('u2', 'lane-a', true, { model: 'm1' }),
+      finishRow('u2', 'lane-a', { tokens_total: 2000, tokens_in: 1500, tokens_out: 500, tokens_cache_read: 500, tokens_cache_write: 500, acus: 4, diff_files: 5, diff_lines: 300 }),
+      // u3: tokens_total with no breakdown (the tokens-line meter writes
+      // no mix), diff_files whose line total stayed unmeasurable.
+      job('u3', 'lane-a', true, { model: 'm1' }),
+      finishRow('u3', 'lane-a', { tokens_total: 500, diff_files: 2 }),
+      // u4: an invalid mix — cache_read + cache_write exceeds tokens_in,
+      // so the total keeps coverage but no share evidence.
+      job('u4', 'lane-a', true, { model: 'm1' }),
+      finishRow('u4', 'lane-a', { tokens_total: 1000, tokens_in: 100, tokens_out: 50, tokens_cache_read: 80, tokens_cache_write: 50, diff_files: 4 }),
+      // u5: a closed non-held outcome whose finish recorded only the
+      // usage_missing capture-gap label — usage evidence tallies on
+      // members that never held.
+      job('u5', 'lane-a', false, { model: 'm1' }),
+      finishRow('u5', 'lane-a', { usage_missing: 'tokens-line-not-in-log' }),
+      // lane-b: clean held merges recording none of it.
+      ...cohortJobs('k', 'lane-b', 2, 2),
+    ].join('\n');
+    writeFileSync(join(root, 'metrics', 'jobs.jsonl'), jobs);
+    writeFileSync(join(root, 'metrics', 'job-cost-model.jsonl'), [
+      JSON.stringify({ schema: 'ashlr.job-cost-model/v1', job: 'u1', modeledValueUsd: 1.0 }),
+      JSON.stringify({ schema: 'ashlr.job-cost-model/v1', job: 'u1', modeledValueUsd: 0.5 }),
+      JSON.stringify({ schema: 'ashlr.job-cost-model/v1', job: 'u3', modeledValueUsd: 2.5 }),
+    ].join('\n'));
+    writeFileSync(join(ashlar, 'metrics', 'reward-signals.jsonl'), [
+      JSON.stringify({ v: 1, jobId: 'u1', merged: true, dispatchedAt: '2026-11-16T00:00:00Z', recordedAt: '2026-11-17T00:00:00Z', mergedAt: '2026-11-17T01:30:00Z', cost: { costUsd: null, pctUsedDelta: 4 } }),
+      JSON.stringify({ v: 1, jobId: 'u2', merged: true, dispatchedAt: '2026-11-16T00:05:00Z', recordedAt: '2026-11-17T00:05:00Z', mergedAt: '2026-11-17T01:35:00Z', cost: { pctUsedDelta: 6 } }),
+    ].join('\n'));
+    writeFileSync(join(ashlar, 'eval', 'passk', 'lane-scores.json'), JSON.stringify({
+      schema: 'eval.lane-scores.v1', generatedAt: '2026-11-17T00:00:00Z', reportId: 'eval-1', k: 3, trials: 10,
+      lanes: [{ lane: 'lane-a', model: 'm1', tasks: 5, trials: 10, passes: 8, pass1: 0.8, ci95: null, passAtK: null, passPowK: 0.6 }],
+    }));
+    const priorAshlrHome = process.env['ASHLR_HOME'];
+    process.env['ASHLR_HOME'] = ashlar;
+    try {
+      const report = await tuneRouterWeights({ runsDir: root, minSample: 1, maxShift: 0.5, now: NOW });
+      const byLane = Object.fromEntries(report.cohorts.map((c) => [c.lane, c]));
+      expect(byLane['lane-a']).toMatchObject({
+        attempts: 5, resolved: 5, merged: 4,
+        usage_known: 5,
+        usage: {
+          tokens_known: 4, tokens_total_mean: 1125,
+          token_mix_known: 2,
+          token_fresh_input_share_mean: 0.325,
+          token_cache_read_share_mean: 0.275,
+          token_cache_write_share_mean: 0.175,
+          token_output_share_mean: 0.225,
+          acus_known: 2, acus_mean: 3,
+          pool_pct_used_known: 2, pool_pct_used_mean: 5,
+          modeled_cost_known: 2, modeled_cost_usd_mean: 2,
+          passk_known: 5, passk_mean: 0.6,
+          usage_missing_known: 1,
+        },
+        diff_size_known: 4,
+        diff_size: { files_known: 4, files_mean: 3.5, lines_known: 2, lines_mean: 210 },
+      });
+      // Advisory only: lane-a held 4/5 against the pool's 6/7 and lane-b
+      // 2/2 — the recorded usage and diff evidence moves neither weight.
+      expect(byLane['lane-a']!.weight).toBeCloseTo((4 / 5) / (6 / 7), 5);
+      expect(byLane['lane-b']!.weight).toBeCloseTo(1 / (6 / 7), 5);
+      expect(report.cohorts.every((c) => c.status === 'proposed')).toBe(true);
+      // lane-b recorded no usage or diff evidence: honest zero-known,
+      // null tallies — never zero-filled.
+      expect(byLane['lane-b']).toMatchObject({
+        usage_known: 0, usage: null,
+        diff_size_known: 0, diff_size: null,
+      });
+    } finally {
+      if (priorAshlrHome === undefined) delete process.env['ASHLR_HOME'];
+      else process.env['ASHLR_HOME'] = priorAshlrHome;
+    }
+  });
+
   it('reports an all-zero non_held block with null tallies when every outcome held', async () => {
     const root = runsDir(cohortJobs('a', 'lane-a', 6, 6).join('\n'));
     const report = await tuneRouterWeights({ runsDir: root, minSample: 5, now: NOW });
