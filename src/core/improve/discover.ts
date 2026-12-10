@@ -4653,6 +4653,7 @@ import { sessionHandoffBacklogItems } from './session-handoff-backlog.js';
 import { scorecardTrendBacklogItems } from './scorecard-trend-backlog.js';
 import { scorecardHistoryBacklogItems } from './scorecard-history-backlog.js';
 import { scorecardSourceBacklogItems } from './scorecard-source-backlog.js';
+import { scorecardSnapshotPassBacklogItems } from './scorecard-snapshot-pass-backlog.js';
 import { releaseAnnounceBacklogItems, releaseLiveBacklogItems } from './release-live-backlog.js';
 import { diskMaintBacklogItems } from './disk-maint-backlog.js';
 import { retroSweepBacklogItems } from './retro-sweep-backlog.js';
@@ -9715,6 +9716,36 @@ export async function discoverBacklog(repo: string, deps: DiscoverDeps = {}): Pr
   // ledger is indistinguishable from a feature never used
   // (scorecardSourceBacklogItems below).
   await feed('scorecardSourceBacklogItems', () => scorecardSourceBacklogItems({ repo }));
+
+  // Scorecard snapshot pass journal (<runs dir>/metrics/
+  // improve-scorecard-snapshot.jsonl): the daemon's
+  // 'scorecard-snapshot' off-tick job — snapshotScorecardIfDue on the
+  // self-improvement cadence, the producer of the daily '7d'/'30d'
+  // scorecard-history snapshots every scorecard surface reads —
+  // journaled only the tick ledger's ok/skipped/degraded verdict, so
+  // a freshness read degraded on a bound or I/O failure, a due append
+  // refused for one or both windows, or a reported 'error' looked
+  // identical to a healthy pass over a quiet window.
+  // appendScorecardSnapshotPass now journals every completed pass —
+  // healthy and designed-absence ('fresh', 'unsupported') rows
+  // included, so the journal doubles as the pass's heartbeat — plus
+  // 'pass-error' rows for passes that reported or threw a failure; a
+  // signal cell ('pass-error', a refused append's 'append-failed', a
+  // degraded freshness read's 'src-history-<reason>') emits only at
+  // the recurring bars of three adverse rows across two distinct UTC
+  // days inside the window AND only while the signal's last sighting
+  // sits inside the 24-hour recency bound with no clean pass after it
+  // — a recovered condition never queues a session. There is
+  // deliberately no stall item: the pass launches only while
+  // self-improvement is armed on the off-tick cadence, so silence is
+  // a designed absence this fold cannot distinguish from a dead
+  // daemon — and the history journal's own staleness stays with
+  // scorecardHistoryBacklogItems above. A missing journal reads as
+  // empty while an unreadable one emits the degraded-source item
+  // alone, and items emit only for the fleet's own repository since
+  // the journal describes this install's machinery
+  // (scorecardSnapshotPassBacklogItems below).
+  await feed('scorecardSnapshotPassBacklogItems', () => scorecardSnapshotPassBacklogItems({ repo }));
 
   // Release announce observation journal (<leaderRoot>/
   // release-live-observations.jsonl): runDefaultReleaseAnnouncement

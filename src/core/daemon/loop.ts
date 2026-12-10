@@ -5601,11 +5601,42 @@ export async function tick(
       // charts went dark with it. The snapshot self-throttles to one
       // append per 24h against the persisted journal and never throws;
       // launchOffTickJob keeps it single-flight and records each pass as
-      // an off-tick phase.
+      // an off-tick phase. Every completed pass also journals one
+      // bounded row to metrics/improve-scorecard-snapshot.jsonl like the
+      // sibling producers — 'wrote', 'fresh' and 'unsupported'
+      // designed-absence rows included, so the journal doubles as the
+      // pass's heartbeat — because the { wrote }-only result used to
+      // collapse every outcome into the tick verdict: a degraded
+      // freshness read, a refused window append or a reported 'error'
+      // looked identical to a healthy pass over a quiet window.
       launchOffTickJob('scorecard-snapshot', async signal => {
-        if (signal.aborted) return;
+        if (signal.aborted) return skipTickPhase('scorecard-snapshot: aborted');
         const { snapshotScorecardIfDue } = await import('../fleet/scorecard.js');
-        const result = snapshotScorecardIfDue();
+        const { appendScorecardSnapshotPass, appendScorecardSnapshotPassError } = await import('../improve/scorecard-snapshot-pass-journal.js');
+        let result;
+        try {
+          result = snapshotScorecardIfDue();
+        } catch (err) {
+          // The pass never reported — journal the throw before the
+          // tick wrapper settles it, so a dead pass leaves a durable
+          // trace instead of only the tick ledger's error bit.
+          // snapshotScorecardIfDue contracts never to throw, so this is
+          // a contract violation, not an expected in-band failure.
+          try {
+            appendScorecardSnapshotPassError(err instanceof Error ? err.message : String(err));
+          } catch { /* pass journal is observability only */ }
+          throw err;
+        }
+        if (signal.aborted) return skipTickPhase('scorecard-snapshot: aborted');
+        // Journal every completed pass — healthy and designed-absence
+        // rows included, so the journal doubles as the pass's heartbeat
+        // and a degraded freshness read, a refused window append or a
+        // reported 'error' stops looking identical to a healthy pass
+        // over a quiet window. A journal problem must never surface as
+        // a pass failure.
+        try {
+          appendScorecardSnapshotPass(result);
+        } catch { /* pass journal is observability only */ }
         // 'fresh' (both windows already inside the 24h interval) and
         // 'unsupported' (win32 withholds persistence by design) are
         // designed absences; 'append-failed'/'error' mean a due snapshot

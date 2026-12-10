@@ -574,7 +574,28 @@ persistence), `append-failed` (a due append returned false, with the
 failed window(s)) or `error` — and the job settles it like the sibling
 syncs: `wrote` records ok, `fresh`/`unsupported` record skipped, and a
 refused or thrown pass records degraded with the state as `lastError`,
-so a dead persistence path no longer reads as a healthy `ok`.
+so a dead persistence path no longer reads as a healthy `ok`. The pass
+also surfaces the freshness read's own stop reasons on its result
+(`historyStopReasons`, present only when the bounded
+`readScorecardHistory` read reported `file-limit`, `byte-limit`,
+`row-limit` or `io-error` behind a reached fresh/due verdict), and
+every completed pass journals one bounded row to
+`metrics/improve-scorecard-snapshot.jsonl`
+(`src/core/improve/scorecard-snapshot-pass-journal.ts`) — healthy and
+designed-absence rows included, so the journal doubles as the pass's
+heartbeat — carrying the pass state, wrote flag, failed windows and
+freshness stop reasons; a degraded freshness read, a refused window
+append or a reported/thrown failure leaves recurring adverse rows
+(`pass-error`, `append-failed`, `src-history-<reason>`) that
+`scorecard-snapshot-pass-backlog.ts` folds into `improve discover` —
+three adverse rows across two UTC days, still seen inside the last day,
+no clean pass since — instead of looking identical to a healthy pass
+over a quiet window. Designed absences emit no signal: `fresh` inside
+the 24h throttle, `unsupported` on win32, and `unsupported-platform`
+itself. There is no stall item: the job launches only while
+self-improvement is armed on the cadence, so silence is a designed
+absence — and the history journal's own staleness stays with the
+scorecard-history feed.
 An `eval-prs-export` off-tick job refreshes
 `<runs>/metrics/eval-prs.json` — the gh-shaped merged-PR export
 dispatchd's eval-report probe feeds `phm fleet eval-report --prs` and,

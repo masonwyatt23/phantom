@@ -77,6 +77,7 @@ import type { DecisionEntry, Proposal } from '../types.js';
 import {
   appendScorecardSnapshot,
   readScorecardHistory,
+  type ScorecardHistorySourceQuality,
   type ScorecardSnapshotRecord,
 } from './scorecard-history.js';
 
@@ -910,6 +911,19 @@ export interface ScorecardSnapshotIfDueResult {
   state: ScorecardSnapshotState;
   /** Windows whose append returned false; present only on 'append-failed'. */
   failedWindows?: ScorecardWindow[];
+  /**
+   * The bounded freshness read's own stop reasons, verbatim — present
+   * only when that read reported degradation ('file-limit',
+   * 'byte-limit', 'row-limit' or 'io-error') on a pass that reached a
+   * fresh/due verdict ('fresh', 'wrote' or 'append-failed'). A non-empty
+   * list means the verdict rested on partial scorecard-history evidence:
+   * a truncated read can miss a window's recent record and re-append a
+   * snapshot that was not due. 'unsupported' carries no field — the
+   * platform gate ends the pass before any freshness verdict exists —
+   * and 'error' carries none because the defensive catch never produced
+   * one.
+   */
+  historyStopReasons?: ScorecardHistorySourceQuality['stopReasons'];
 }
 
 /**
@@ -934,6 +948,14 @@ export function snapshotScorecardIfDue(opts: { nowMs?: number } = {}): Scorecard
     if (last.stopReasons.includes('unsupported-platform')) {
       return { wrote: false, state: 'unsupported' };
     }
+    // The freshness verdict below rests on this bounded read; carry its
+    // degradation through so callers (the daemon's scorecard-snapshot
+    // pass journal) can tell a verdict reached on partial history from
+    // a clean one. The platform gate above already returned, so
+    // 'unsupported-platform' cannot appear here.
+    const degradedRead = last.stopReasons.length > 0
+      ? { historyStopReasons: [...last.stopReasons] }
+      : {};
     const recentWindows = new Set(
       last.records
         .filter((record) => {
@@ -943,7 +965,7 @@ export function snapshotScorecardIfDue(opts: { nowMs?: number } = {}): Scorecard
         .map((record) => record.window),
     );
     if (recentWindows.has('7d') && recentWindows.has('30d')) {
-      return { wrote: false, state: 'fresh' };
+      return { wrote: false, state: 'fresh', ...degradedRead };
     }
     const ts = new Date(nowMs).toISOString();
     let complete = true;
@@ -955,8 +977,8 @@ export function snapshotScorecardIfDue(opts: { nowMs?: number } = {}): Scorecard
         failedWindows.push(window);
       }
     }
-    if (!complete) return { wrote: false, state: 'append-failed', failedWindows };
-    return { wrote: true, state: 'wrote' };
+    if (!complete) return { wrote: false, state: 'append-failed', failedWindows, ...degradedRead };
+    return { wrote: true, state: 'wrote', ...degradedRead };
   } catch {
     return { wrote: false, state: 'error' };
   }
