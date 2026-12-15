@@ -34,6 +34,10 @@ export const NEEDS_YOU_SCHEMA = 'phantom.needs-you.v1';
 export const NEEDS_YOU_RESOLVE_SCHEMA = 'phantom.needs-you.resolve.v1';
 export const NEEDS_YOU_BATCH_SCHEMA = 'phantom.needs-you.batch.v1';
 export const NEEDS_YOU_AUDIT_FILE = 'needs-you-auto.jsonl';
+/** `--limit` caps the items shown per class bucket; it only guards a runaway ledger. */
+export const NEEDS_YOU_LIMIT_MAX = 1000;
+/** `--contains` bound, the same 512 the shared bus read rule applies. */
+const NEEDS_YOU_CONTAINS_MAX = 512;
 const TITLE_MAX = 80;
 const AUDIT_READ_MAX = 256 * 1024;
 /** Failed-attempt error text is journaled bounded, like every other audit field. */
@@ -57,15 +61,36 @@ export interface NeedsYouItem {
   answer: string;
 }
 
+/** Read filter for the list read alone; fields compose conjunctively.
+ * `resolve --auto`, `batch` and the audit log never take one: they must
+ * always see the whole open set. */
+export interface NeedsYouListFilter {
+  /** Keep only this class's items. */
+  cls?: NeedsYouClass;
+  /** Normalized (see `needsYouContains`) substring of id, ref, title, reason, forward or answer. */
+  contains?: string;
+  /** Keep the one item whose ledger id or short ref strictly equals this. */
+  id?: string;
+  /** Cap the items shown in each class bucket. */
+  limit?: number;
+}
+
 export interface NeedsYouList {
   schema: typeof NEEDS_YOU_SCHEMA;
   /** missing = no ledger yet; unavailable = unreadable, so the list is unknown. */
   ledger: 'available' | 'missing' | 'unavailable';
+  /** Open items by class BEFORE any filter, so a filtered read never passes a slice off as the whole set. */
   counts: { hardLimit: number; auto: number };
-  /** Only these wait on Mason. */
+  /** Only these wait on Mason (the filtered view when a filter applied). */
   hardLimit: NeedsYouItem[];
-  /** These resolve themselves with `phm needs-you resolve --auto`. */
+  /** These resolve themselves with `phm needs-you resolve --auto` (filtered view). */
   auto: NeedsYouItem[];
+  /** Echo of the applied filter; absent on the unfiltered read. */
+  filter?: NeedsYouListFilter;
+  /** Filtered items across both buckets before `limit`. */
+  matched?: number;
+  /** Filtered items `limit` left out. */
+  omitted?: number;
 }
 
 export interface NeedsYouAuditRecord {
@@ -123,17 +148,41 @@ function itemOf(id: string, ref: string, text: string): NeedsYouItem {
   };
 }
 
-/** Open items split by class, ledger order kept. Never throws. */
-export function listNeedsYou(options: NeedsYouOptions = {}): NeedsYouList {
+const normalizeNeedle = (value: string): string => value.toLowerCase().replace(/\s+/g, ' ').trim();
+
+/** `--contains` validation shared by the CLI and API: the normalized needle,
+ * `undefined` when absent, `null` when blank or over 512 characters. */
+export function needsYouContains(value: unknown): string | null | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== 'string' || value.trim() === '' || value.length > NEEDS_YOU_CONTAINS_MAX) return null;
+  return normalizeNeedle(value);
+}
+
+/** Open items split by class, ledger order kept. Never throws. `filter`
+ * narrows the reported buckets only; `counts` keeps the unfiltered totals. */
+export function listNeedsYou(options: NeedsYouOptions = {}, filter?: NeedsYouListFilter): NeedsYouList {
   const ledger = readNeedsMasonLedger({ runsDir: runsDirOf(options) });
   const open = ledger.items.filter(item => !item.resolved);
   const refs = shortIds(open);
   const items = open.map(item => itemOf(item.id, refs.get(item.id) ?? item.id.slice(3), item.text));
   const hardLimit = items.filter(item => item.class === 'hard_limit');
   const auto = items.filter(item => item.class === 'auto');
+  const counts = { hardLimit: hardLimit.length, auto: auto.length };
+  if (filter === undefined) return { schema: NEEDS_YOU_SCHEMA, ledger: ledger.status, counts, hardLimit, auto };
+  const needle = filter.contains === undefined ? undefined : normalizeNeedle(filter.contains);
+  const keep = (item: NeedsYouItem): boolean => {
+    if (filter.cls !== undefined && item.class !== filter.cls) return false;
+    if (filter.id !== undefined && item.id !== filter.id && item.ref !== filter.id) return false;
+    return needle === undefined || normalizeNeedle(
+      `${item.id} ${item.ref} ${item.title} ${item.reason} ${item.forward} ${item.answer}`).includes(needle);
+  };
+  const hardKept = hardLimit.filter(keep), autoKept = auto.filter(keep);
+  const shownHard = filter.limit === undefined ? hardKept : hardKept.slice(0, filter.limit);
+  const shownAuto = filter.limit === undefined ? autoKept : autoKept.slice(0, filter.limit);
+  const matched = hardKept.length + autoKept.length;
   return {
-    schema: NEEDS_YOU_SCHEMA, ledger: ledger.status,
-    counts: { hardLimit: hardLimit.length, auto: auto.length }, hardLimit, auto,
+    schema: NEEDS_YOU_SCHEMA, ledger: ledger.status, counts, hardLimit: shownHard, auto: shownAuto,
+    filter, matched, omitted: matched - shownHard.length - shownAuto.length,
   };
 }
 
@@ -212,20 +261,50 @@ export function readNeedsYouAudit(options: Pick<NeedsYouOptions, 'runsDir'> = {}
 // the reads print. Item text is already scrubbed and clipped by itemOf.
 // ---------------------------------------------------------------------------
 
+/** `class=auto contains="x" id=nm-… limit=5` — the spec a filtered read names. */
+function needsYouFilterSpec(filter: NeedsYouListFilter): string {
+  return [
+    filter.cls === undefined ? null : `class=${filter.cls}`,
+    filter.contains === undefined ? null : `contains="${filter.contains}"`,
+    filter.id === undefined ? null : `id=${filter.id}`,
+    filter.limit === undefined ? null : `limit=${filter.limit}`,
+  ].filter((s): s is string => s !== null).join(' ');
+}
+
+const needsYouItemLine = (item: NeedsYouItem, n: number): string =>
+  `  ${n + 1}. ${item.title} (${item.reason}) — ${item.answers.join(' / ')}: ${item.answer}`;
+
 /** The classified list as the human read prints it: one numbered row per
- * hard-limit item, then the auto trailer naming the audited resolve. */
+ * hard-limit item, then the auto trailer naming the audited resolve. A
+ * filtered read names the filter and honest match totals, then each bucket's
+ * matches; an empty bucket names its open count rather than claiming nothing
+ * is open. */
 export function needsYouListLines(list: NeedsYouList): string[] {
-  const lines = list.hardLimit.length
-    ? [`${list.hardLimit.length} need you:`, ...list.hardLimit.map((item, n) =>
-      `  ${n + 1}. ${item.title} (${item.reason}) — ${item.answers.join(' / ')}: ${item.answer}`)]
-    : ['Nothing needs you.'];
-  if (list.auto.length) lines.push(`${list.auto.length} the fleet can handle: phm needs-you resolve --auto`);
+  if (list.filter === undefined) {
+    const lines = list.hardLimit.length
+      ? [`${list.hardLimit.length} need you:`, ...list.hardLimit.map(needsYouItemLine)]
+      : ['Nothing needs you.'];
+    if (list.auto.length) lines.push(`${list.auto.length} the fleet can handle: phm needs-you resolve --auto`);
+    return lines;
+  }
+  const openTotal = list.counts.hardLimit + list.counts.auto;
+  const lines = [`needs-you ${needsYouFilterSpec(list.filter)} - ${list.matched ?? 0} of ${openTotal} open items match` +
+    `${(list.omitted ?? 0) > 0 ? `, ${list.omitted} omitted by --limit` : ''}.`];
+  if (openTotal === 0) { lines.push('Nothing needs you.'); return lines; }
+  if (list.hardLimit.length) {
+    lines.push(`${list.hardLimit.length} of ${list.counts.hardLimit} hard-limit items match:`, ...list.hardLimit.map(needsYouItemLine));
+  } else if (list.counts.hardLimit > 0) lines.push(`No hard-limit items match the filter (${list.counts.hardLimit} open).`);
+  if (list.auto.length) {
+    lines.push(`${list.auto.length} of ${list.counts.auto} auto items match:`, ...list.auto.map(needsYouItemLine));
+  } else if (list.counts.auto > 0) lines.push(`No auto items match the filter (${list.counts.auto} open).`);
   return lines;
 }
 
 /** The framed list read: a ledger-state head, then the same rows the human read prints. */
 export function needsYouListFrameLines(list: NeedsYouList): string[] {
-  return [`needs-you ledger=${list.ledger} hardLimit=${list.counts.hardLimit} auto=${list.counts.auto}`, ...needsYouListLines(list)];
+  const filterSpec = list.filter === undefined ? ''
+    : ` filter=${needsYouFilterSpec(list.filter)} matched=${list.matched ?? 0} omitted=${list.omitted ?? 0}`;
+  return [`needs-you ledger=${list.ledger} hardLimit=${list.counts.hardLimit} auto=${list.counts.auto}${filterSpec}`, ...needsYouListLines(list)];
 }
 
 /** The batch message as lines — or the honest empty line when nothing waits on Mason. */

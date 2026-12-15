@@ -5,19 +5,25 @@
 import { BUS_CLIS, type BusCli } from '../core/agents/bus-identity.js';
 import { frameNeedsYouList } from '../core/agents/bus-cli-adapters.js';
 import {
-  batchNeedsYou, listNeedsYou, needsYouAuditFrameLines, needsYouAuditLines,
-  needsYouBatchFrameLines, needsYouBatchLines, needsYouListFrameLines, needsYouListLines,
+  batchNeedsYou, listNeedsYou, NEEDS_YOU_LIMIT_MAX, needsYouAuditFrameLines, needsYouAuditLines,
+  needsYouBatchFrameLines, needsYouBatchLines, needsYouContains, needsYouListFrameLines, needsYouListLines,
   readNeedsYouAudit, resolveAutoNeedsYou,
-  type NeedsYouOptions,
+  type NeedsYouListFilter, type NeedsYouOptions,
 } from '../core/needs-you/index.js';
 
-export const NEEDS_YOU_USAGE = `Usage: phm needs-you [--frame <cli>] [--json] [--runs-dir DIR]
+export const NEEDS_YOU_USAGE = `Usage: phm needs-you [--class hard_limit|auto] [--contains <text>] [--id <nm-id|ref>] [--limit <1-${NEEDS_YOU_LIMIT_MAX}>]
+                     [--frame <cli>] [--json] [--runs-dir DIR]
        phm needs-you resolve --auto [--dry-run] [--json] [--runs-dir DIR]
        phm needs-you batch [--frame <cli>] [--json] [--runs-dir DIR]
        phm needs-you log [--frame <cli>] [--json] [--runs-dir DIR]
   Lists open items with their class: hard_limit (secrets, money, a send outside
   the team, deleting data, or a password/2FA/device approval) waits on you;
-  auto is ordinary work. resolve --auto takes each auto item's forward action
+  auto is ordinary work. The list read alone takes item filters, composing
+  conjunctively: --class keeps one bucket, --contains keeps items carrying the
+  text (case-insensitive) in id, ref, title, reason, forward action or answer
+  command, --id keeps the one item whose ledger id or short ref equals it, and
+  --limit caps each bucket; counts always report the unfiltered open totals.
+  resolve --auto takes each auto item's forward action
   and writes an audit record; --dry-run shows the same records and changes
   nothing. batch puts every item that needs you into one message with a
   one-word reply each. log lists the audit records.
@@ -39,10 +45,33 @@ export async function cmdNeedsYou(args: string[], deps: NeedsYouCliDeps = {}): P
   const flags = new Set<string>();
   let runsDir: string | undefined;
   let frameValue: string | undefined;
+  let filter: NeedsYouListFilter | undefined;
   for (let i = verb === 'list' ? 0 : 1; i < args.length; i++) {
     const arg = args[i]!, next = args[i + 1];
     if (arg === '--runs-dir' && runsDir === undefined && next && !next.startsWith('-')) { runsDir = next; i++; continue; }
     if (arg === '--frame' && verb !== 'resolve' && frameValue === undefined && next && !next.startsWith('-')) { frameValue = next; i++; continue; }
+    // Item filters belong to the list read alone; the action verbs fall through
+    // to `allowed` and refuse them like any unknown flag.
+    if (verb === 'list' && next !== undefined && !next.startsWith('-')) {
+      if (arg === '--class' && filter?.cls === undefined) {
+        if (next !== 'hard_limit' && next !== 'auto') { error(NEEDS_YOU_USAGE); return 2; }
+        filter = { ...filter, cls: next }; i++; continue;
+      }
+      if (arg === '--contains' && filter?.contains === undefined) {
+        const needle = needsYouContains(next);
+        if (needle === null || needle === undefined) { error(NEEDS_YOU_USAGE); return 2; }
+        filter = { ...filter, contains: needle }; i++; continue;
+      }
+      if (arg === '--id' && filter?.id === undefined) {
+        if (next.trim() === '' || next.length > 128) { error(NEEDS_YOU_USAGE); return 2; }
+        filter = { ...filter, id: next }; i++; continue;
+      }
+      if (arg === '--limit' && filter?.limit === undefined) {
+        const n = /^\d+$/.test(next) ? Number(next) : NaN;
+        if (!(n >= 1 && n <= NEEDS_YOU_LIMIT_MAX)) { error(NEEDS_YOU_USAGE); return 2; }
+        filter = { ...filter, limit: n }; i++; continue;
+      }
+    }
     const allowed = verb === 'resolve' ? ['--json', '--auto', '--dry-run'] : ['--json'];
     if (!allowed.includes(arg) || flags.has(arg)) { error(NEEDS_YOU_USAGE); return 2; }
     flags.add(arg);
@@ -93,7 +122,7 @@ export async function cmdNeedsYou(args: string[], deps: NeedsYouCliDeps = {}): P
     return 0;
   }
 
-  const list = listNeedsYou(options);
+  const list = listNeedsYou(options, filter);
   const framed = frame !== undefined && list.ledger !== 'unavailable'
     ? frameNeedsYouList(frame, needsYouListFrameLines(list))
     : undefined;
