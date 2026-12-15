@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { chmod, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, delimiter, dirname, join } from 'node:path';
 import { Readable } from 'node:stream';
@@ -19,7 +19,8 @@ async function cli(name: string, directory = bin, script = 'exit 0') {
   await file(path, `#!/bin/sh\n${script}\n`); await chmod(path, 0o755); return path;
 }
 beforeEach(async () => {
-  home = await mkdtemp(join(tmpdir(), 'ecosystem-onboard-'));
+  // The runtime records canonical executable paths; macOS tmpdir is a /var alias of /private/var.
+  home = await realpath(await mkdtemp(join(tmpdir(), 'ecosystem-onboard-')));
   cwd = join(home, 'example-org', 'example-repo');
   bin = join(home, 'bin');
   await mkdir(cwd, { recursive: true }); await mkdir(bin);
