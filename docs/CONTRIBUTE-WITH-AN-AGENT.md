@@ -198,8 +198,16 @@ landed-work check did not complete — so a consumer need not join the
 report's `inFlight`, `mergedRefs`, `unmergedRefs` and
 `mergedRefsUnknown` arrays by
 parsing each item's `ref`; those arrays still cover every checked
-candidate, including issues the page bound kept off the list. A source
-that cannot be read reports `unknown` — never zero —
+candidate, including issues the page bound kept off the list.
+
+For each issue on the displayed page, the command also checks whether
+commits touched paths named in the issue body since it was filed.
+`pathsChanged` lists the paths to review on `master` before starting. The
+command adds these marks after ranking. `pathsCheckUnknown` flags a
+failed commit read or a missing or invalid filing timestamp. Both marks
+appear on the item and in the JSON report for that page.
+
+A source that cannot be read reports `unknown` — never zero —
 with a `fix` naming what would let it read; for the GitHub scans that is
 `gh auth login`, naming an install of gh first when this machine has none
 (or a retry once an anonymous rate limit resets), and for the

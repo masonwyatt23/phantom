@@ -40,6 +40,8 @@ export interface SupplyCandidate {
    * READY queue lines planSupply emits never read it.
    */
   excerpt?: string;
+  /** Bounded repository path pointers extracted from the issue body. */
+  namedPaths?: readonly string[];
   /**
    * The issue's own label names, cleaned, deduplicated and sorted — public
    * tracker metadata the contributor view surfaces so the maintainer-applied
@@ -882,12 +884,29 @@ function boundExcerpt(value: unknown): string | undefined {
   return chars.length <= SUPPLY_EXCERPT_MAX ? text : `${chars.slice(0, SUPPLY_EXCERPT_MAX).join('')}…`;
 }
 
-/** The issue row's body reduced to the bounded preview the contributor item
- *  surfaces — the opening the contributor or their agent reads before
- *  deciding whether the issue page is worth fetching. */
-function issueExcerpt(issue: unknown): string | undefined {
-  if (issue === null || typeof issue !== 'object' || Array.isArray(issue)) return undefined;
-  return boundExcerpt((issue as Record<string, unknown>)['body']);
+const NAMED_PATH_LIMIT = 4;
+
+function repoPathToken(raw: string): string | undefined {
+  const path = raw.trim().replace(/#.*$/, '').replace(/:\d+$/, '').replace(/^\.\//, '');
+  if (path.length > 200 || !/^[\w@~.+/-]+$/.test(path) || path.startsWith('-')) return undefined;
+  if (path.split('/').some(segment => segment === '' || segment === '.' || segment === '..')) return undefined;
+  if (/^v?\d+(?:\.\d+)+$/.test(path) || !/(?:\/[^/]+|\.[a-z\d]{1,10})$/i.test(path)) return undefined;
+  return path;
+}
+
+function issueNamedPaths(body: unknown): readonly string[] {
+  if (typeof body !== 'string') return [];
+  const qualified = new Set<string>();
+  const bare = new Set<string>();
+  for (const match of body.matchAll(/`([^`\n]+)`|\]\(\s*([^\s)]+)/g)) {
+    const path = repoPathToken(match[1] ?? match[2] ?? '');
+    if (path === undefined) continue;
+    (path.includes('/') ? qualified : bare).add(path);
+    if (qualified.size === NAMED_PATH_LIMIT) return [...qualified];
+  }
+  // Prefer qualified paths and skip bare names already covered by one.
+  const basenames = new Set([...qualified].map(path => path.slice(path.lastIndexOf('/') + 1)));
+  return [...qualified, ...[...bare].filter(path => !basenames.has(path))].slice(0, NAMED_PATH_LIMIT);
 }
 
 /** The public tracker every supply scan reads; issue and pull URLs share it. */
@@ -1078,6 +1097,10 @@ export interface SupplyContributorItem {
    *  reference or did not complete — unknown stays unknown, never a guessed
    *  empty verdict. Checkout-local items never carry it. */
   unmergedRefs?: number[];
+  /** Named paths with commits on the default branch since the issue was filed. */
+  pathsChanged?: string[];
+  /** At least one named path could not be checked. Can coexist with pathsChanged. */
+  pathsCheckUnknown?: true;
 }
 
 /** readIssues' source spelling; the captured number builds the issue URL. */
@@ -1606,7 +1629,9 @@ export async function readIssues(deps: SupplyIssueScanDeps = {}): Promise<Supply
         const labels = issueLabelNames(issue);
         const authorAssociation = issueAuthorAssociation(issue);
         const reactionCount = issueReactionCount(issue);
-        const excerpt = issueExcerpt(issue);
+        const body = (issue as Record<string, unknown>)['body'];
+        const excerpt = boundExcerpt(body);
+        const namedPaths = issueNamedPaths(body);
         results.push({
           title: issue.title,
           source: `GitHub issue #${issue.number}`,
@@ -1619,6 +1644,7 @@ export async function readIssues(deps: SupplyIssueScanDeps = {}): Promise<Supply
           // surfaces so the work can be judged without fetching the issue
           // page first — absent when the body is empty or unreadable.
           ...(excerpt === undefined ? {} : { excerpt }),
+          ...(namedPaths.length === 0 ? {} : { namedPaths }),
           // The row's activity triple rides the same way: filed-at,
           // last-touched and comment count, each only when it validated —
           // the freshness signal the contributor item surfaces.
@@ -1805,33 +1831,28 @@ function timelinePrRefs(events: unknown[]): { merged: number[]; unmerged: number
 }
 
 /**
- * One timeline page for `issue`, through the same two transports the scans
- * share: anonymous REST first, `gh api` once anonymous is down. The endpoint
- * is core API, not search, so it meters against the ordinary rate budget —
- * but the per-issue fan-out still latches onto gh so a refused anonymous
- * read is not retried for every remaining issue.
+ * A core GitHub API array response. After an anonymous read fails, later
+ * calls in the same scan go straight to `gh api`.
  */
-async function timelinePage(issue: number, page: number, deps: SupplyIssueScanDeps, anonymousDown: { value: boolean }): Promise<unknown[]> {
-  const path = `repos/${ISSUES_REPO}/issues/${issue}/timeline`;
-  const q = `per_page=100&page=${page}`;
+async function readGitHubArray(endpoint: string, deps: SupplyIssueScanDeps, anonymousDown: { value: boolean }): Promise<unknown[]> {
   if (!anonymousDown.value) {
     try {
       const fetchImpl = deps.fetchImpl ?? fetch;
-      const response = await fetchImpl(`https://api.github.com/${path}?${q}`, {
+      const response = await fetchImpl(`https://api.github.com/${endpoint}`, {
         headers: { 'User-Agent': 'phantom-fleet-supply', Accept: 'application/vnd.github+json' },
         signal: AbortSignal.timeout(10000),
       });
-      if (!response.ok) throw new Error('GitHub timeline unavailable');
+      if (!response.ok) throw new Error('GitHub read unavailable');
       const data: unknown = await response.json();
-      if (!Array.isArray(data)) throw new Error('Invalid timeline response');
+      if (!Array.isArray(data)) throw new Error('Invalid GitHub array response');
       return data;
     } catch {
       anonymousDown.value = true;
     }
   }
   const ghApi = deps.ghApi ?? ghApiDefault;
-  const data: unknown = JSON.parse(await ghApi(`${path}?${q}`));
-  if (!Array.isArray(data)) throw new Error('Invalid timeline response');
+  const data: unknown = JSON.parse(await ghApi(endpoint));
+  if (!Array.isArray(data)) throw new Error('Invalid GitHub array response');
   return data;
 }
 
@@ -1879,7 +1900,8 @@ export async function readIssueMergedRefs(
   const attempted = new Set<number>();
   try {
     for (let page = 1; page <= TIMELINE_MAX_PAGES; page++) {
-      const events = await timelinePage(issue, page, deps, anonymousDown);
+      const endpoint = `repos/${ISSUES_REPO}/issues/${issue}/timeline?per_page=100&page=${page}`;
+      const events = await readGitHubArray(endpoint, deps, anonymousDown);
       const refs = timelinePrRefs(events);
       for (const n of refs.merged) found.add(n);
       for (const n of refs.unmerged) attempted.add(n);
@@ -1898,4 +1920,23 @@ export async function readIssueMergedRefs(
     refs: [...found].sort((a, b) => a - b), truncated: true,
     ...(attempted.size === 0 ? {} : { unmerged: [...attempted].sort((a, b) => a - b) }),
   };
+}
+
+/** Check for any default-branch commits touching a named path since filing. */
+export async function readPathActivity(
+  path: string,
+  since: string,
+  deps: SupplyIssueScanDeps = {},
+  anonymousDown = { value: false },
+): Promise<'changed' | 'clean' | null> {
+  const token = repoPathToken(path);
+  const filed = activityTimestamp(since);
+  if (token === undefined || filed === undefined) return null;
+  const year = new Date(filed).getUTCFullYear();
+  if (year < 1970 || year > 2099) return null;
+  const query = new URLSearchParams({ path: token, since: filed, per_page: '1' });
+  try {
+    const commits = await readGitHubArray(`repos/${ISSUES_REPO}/commits?${query}`, deps, anonymousDown);
+    return commits.length > 0 ? 'changed' : 'clean';
+  } catch { return null; }
 }

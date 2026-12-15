@@ -2752,7 +2752,19 @@ closed-unmerged references and `mergedRefsUnknown` when the issue's
 timeline check did not complete — so a consumer need not join the report
 arrays by parsing each item's `ref`; the arrays still
 cover every checked candidate, including issues the page bound kept off
-the list. Each `sources` entry that reports `unknown` also
+the list.
+
+The contributor report reads default-branch commit activity for up to four
+paths per issue on the displayed page. It takes paths from inline code and
+relative Markdown link targets in the issue body, prioritizing qualified
+paths over bare filenames. An item's `pathsChanged` lists paths touched
+since filing, and the report repeats those marks as `{issue, paths}`.
+`pathsCheckUnknown` appears on the item and lists its issue number in the
+report if a read fails or the filing timestamp is unusable. Marks can
+appear together if some reads succeed and others fail. The command adds
+these marks after ranking so contributors can verify the work on `master`.
+
+Each `sources` entry that reports `unknown` also
 carries `fix`, naming what would let that scan read — the GitHub scans
 (`issues`, `prs`, `timelines`) need the anonymous REST read or `gh api`
 under `gh auth login`, while the checkout-local scans (`roadmap`, `todos`)

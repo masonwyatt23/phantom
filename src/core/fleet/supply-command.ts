@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { defaultRunsDir } from './landed-closes-read.js';
 import { checkoutRemoteRepos as readCheckoutRemoteRepos } from './repo-identity.js';
 import { readSource } from './runs-parked-queue.js';
-import { ISSUES_REPO, SUPPLY_REPO_URL, SUPPLY_SPARSE_EXCLUDED, contributorItemFlagged, isGoodFirstIssueItem, phantomCheckoutRoot, planSupply, probeCheckoutElsewhere, probeGhPresence, readIssueMergedRefs, readIssues, readOpenPrIssueRefs, readRoadmap, readTodos, supplyContributorItems, supplyIssueNumber, supplyVettingMarks, vettingMarksSummary, type IssueMergedRefs, type SupplyCandidate, type SupplyContributorItem, type SupplyGhPresence, type SupplyIssueScanDeps, type SupplySource, type SupplyVettingMarks } from './supply.js';
+import { ISSUES_REPO, SUPPLY_REPO_URL, SUPPLY_SPARSE_EXCLUDED, contributorItemFlagged, isGoodFirstIssueItem, phantomCheckoutRoot, planSupply, probeCheckoutElsewhere, probeGhPresence, readIssueMergedRefs, readIssues, readOpenPrIssueRefs, readPathActivity, readRoadmap, readTodos, supplyContributorItems, supplyIssueNumber, supplyVettingMarks, vettingMarksSummary, type IssueMergedRefs, type SupplyCandidate, type SupplyContributorItem, type SupplyGhPresence, type SupplyIssueScanDeps, type SupplySource, type SupplyVettingMarks } from './supply.js';
 import { CONTRIBUTOR_GUIDE, CONTRIBUTOR_NODE_JOIN_COMMAND, CONTRIBUTOR_READINESS_COMMAND } from '../drive/nodes/contributor.js';
 import { FLEET_SUPPLY_DESCRIPTION } from './supply-help.js';
 
@@ -16,10 +16,8 @@ const ROUTER_QUEUE_MAX_BYTES = 32 * 1024 * 1024;
 // --contributor's default page when --n is absent: enough of the starter
 // signals to choose from without dumping the whole scan.
 const CONTRIBUTOR_DEFAULT_N = 20;
-// The per-issue timeline reads behind mergedRefs run in small parallel
-// batches: independent issues, but a full --n page should not open a hundred
-// tracker calls at once.
-const TIMELINE_CONCURRENCY = 8;
+// Timeline and commit reads run in small parallel batches.
+const TRACKER_READ_CONCURRENCY = 8;
 
 /** The production mergedRefs reader: one anonymous-failure latch shared by
  *  every issue on the page, so a refused anonymous read moves the rest of
@@ -28,6 +26,38 @@ function defaultMergedRefsReader(): (issue: number) => Promise<IssueMergedRefs |
   const anonymousDown = { value: false };
   const scanDeps: SupplyIssueScanDeps = {};
   return issue => readIssueMergedRefs(issue, scanDeps, anonymousDown);
+}
+
+/** Check the emitted page after ranking, since path activity is advisory. */
+async function checkNamedPaths(items: readonly SupplyContributorItem[], candidates: readonly SupplyCandidate[], readPath: NonNullable<SupplyWorkDeps['pathActivity']>) {
+  type PathMarks = Pick<SupplyContributorItem, 'pathsChanged' | 'pathsCheckUnknown'>;
+  const pathsByRef = new Map(candidates.map(candidate => [candidate.source, candidate.namedPaths]));
+  const marks = new Map<number, PathMarks>();
+  const checks: { issue: number; path: string; since: string }[] = [];
+  for (const item of items) {
+    const issue = supplyIssueNumber(item.ref);
+    const paths = pathsByRef.get(item.ref);
+    if (issue === null || !paths?.length) continue;
+    if (item.createdAt === undefined) {
+      marks.set(issue, { pathsCheckUnknown: true });
+      continue;
+    }
+    for (const path of [...new Set(paths)].sort()) checks.push({ issue, path, since: item.createdAt });
+  }
+  for (let i = 0; i < checks.length; i += TRACKER_READ_CONCURRENCY) {
+    const batch = checks.slice(i, i + TRACKER_READ_CONCURRENCY);
+    const results = await Promise.allSettled(batch.map(async ({ path, since }) => readPath(path, since)));
+    for (const [offset, result] of results.entries()) {
+      const { issue, path } = batch[offset]!;
+      const status = result.status === 'fulfilled' ? result.value : null;
+      if (status === 'clean') continue;
+      const mark = marks.get(issue) ?? {};
+      if (status === 'changed') (mark.pathsChanged ??= []).push(path);
+      else mark.pathsCheckUnknown = true;
+      marks.set(issue, mark);
+    }
+  }
+  return marks;
 }
 
 /** Name what would let each unknown source read — on the JSON entry's `fix`
@@ -143,6 +173,7 @@ interface SupplyWorkDeps {
   readPrRefs?: typeof readOpenPrIssueRefs;
   /** Per-issue merged-PR reference read behind both modes' landed-work verdicts: --contributor marks the emitted page's issues mergedRefs, --lane reads every open issue candidate's timeline to demote possibly-landed work behind verified-clean supply. The issue number in, the merged PRs that cross-referenced it plus whether the timeline walk finished inside its page bound, or null when the timeline cannot be read. Default: readIssueMergedRefs over the live transports, one shared anonymous-failure latch across the reads. */
   readMergedRefs?: (issue: number) => Promise<IssueMergedRefs | null>;
+  pathActivity?: (path: string, since: string) => ReturnType<typeof readPathActivity>;
   /** This machine's gh presence verdict, read only when a GitHub-backed source reports unknown: 'ok' installed, 'absent' provably not, 'unknown' the check could not complete — which keeps the generic fix rather than claiming an absence it cannot prove. Default: probeGhPresence(). */
   ghPresence?: () => SupplyGhPresence;
   /** Resolves the phantom checkout containing the working directory; null outside one. Default: phantomCheckoutRoot(process.cwd()). */
@@ -370,8 +401,8 @@ export async function cmdFleetSupplyWork(args: string[], deps: SupplyWorkDeps = 
     const mergedByIssue = new Map<number, IssueMergedRefs>();
     const mergedUnknown: number[] = [];
     let timelinesRead = 0;
-    for (let i = 0; i < issueNumbers.length; i += TIMELINE_CONCURRENCY) {
-      await Promise.all(issueNumbers.slice(i, i + TIMELINE_CONCURRENCY).map(async issue => {
+    for (let i = 0; i < issueNumbers.length; i += TRACKER_READ_CONCURRENCY) {
+      await Promise.all(issueNumbers.slice(i, i + TRACKER_READ_CONCURRENCY).map(async issue => {
         const res = await readMerged(issue).catch(() => null);
         if (res === null) { mergedUnknown.push(issue); return; }
         timelinesRead++;
@@ -406,6 +437,13 @@ export async function cmdFleetSupplyWork(args: string[], deps: SupplyWorkDeps = 
     });
     const ranked = supplyContributorItems(supply, supply.length, { checkoutItemUrls: !checkoutUrlsWithheld });
     const items = ranked.slice(pageSkip, pageSkip + limit);
+    const anonymousCommitsDown = { value: false };
+    const pathMarks = await checkNamedPaths(items, supply,
+      deps.pathActivity ?? ((path, since) => readPathActivity(path, since, {}, anonymousCommitsDown)));
+    const sortedPathMarks = [...pathMarks].sort(([a], [b]) => a - b);
+    const pathsChanged = sortedPathMarks.flatMap(([issue, mark]) => mark.pathsChanged === undefined
+      ? [] : [{ issue, paths: mark.pathsChanged }]);
+    const pathsCheckUnknown = sortedPathMarks.filter(([, mark]) => mark.pathsCheckUnknown).map(([issue]) => issue);
     // The window this page covers ends at pageSkip + emitted; when ranked
     // supply runs past it, nextSkip names the --skip that reads the
     // following window — the JSON half of the text footer's paging hint, so
@@ -520,7 +558,8 @@ export async function cmdFleetSupplyWork(args: string[], deps: SupplyWorkDeps = 
       const landed = landedByIssue.get(issue);
       const attempted = unmergedByIssue.get(issue);
       const unknown = unknownByIssue.has(issue);
-      if (flight === undefined && landed === undefined && attempted === undefined && !unknown) return item;
+      const pathMark = pathMarks.get(issue);
+      if (flight === undefined && landed === undefined && attempted === undefined && !unknown && !pathMark) return item;
       return {
         ...item,
         ...(flight === undefined ? {} : {
@@ -536,6 +575,7 @@ export async function cmdFleetSupplyWork(args: string[], deps: SupplyWorkDeps = 
         // evidence only.
         ...(attempted === undefined ? {} : { unmergedRefs: attempted.prs }),
         ...(unknown ? { mergedRefsUnknown: true as const } : {}),
+        ...pathMark,
       };
     });
     // The report names the tracker every repo-relative string in it resolves
@@ -593,7 +633,8 @@ export async function cmdFleetSupplyWork(args: string[], deps: SupplyWorkDeps = 
       // the offset the next page starts at, absent on the last page so an
       // empty/absent field never reads as "page again from zero".
       ...(moreAvailable ? { nextSkip: pageEnd } : {}),
-      sources, items: markedItems, inFlight, mergedRefs, mergedRefsUnknown: mergedUnknownSorted, unmergedRefs, flagged };
+      sources, items: markedItems, inFlight, mergedRefs, mergedRefsUnknown: mergedUnknownSorted, unmergedRefs, flagged,
+      pathsChanged, pathsCheckUnknown };
     if (json) { console.log(JSON.stringify(report)); return 0; }
     for (const item of markedItems) {
       console.log(`${item.ref} — ${item.title}`);
@@ -702,6 +743,12 @@ export async function cmdFleetSupplyWork(args: string[], deps: SupplyWorkDeps = 
       if (attempted !== undefined) {
         const shown = attempted.prs.slice(0, 3);
         console.log(`  unmerged PR ${shown.map(pr => `#${pr} https://github.com/${ISSUES_REPO}/pull/${pr}`).join(', ')}${attempted.prs.length > shown.length ? ` +${attempted.prs.length - shown.length} more` : ''} referenced this issue but closed without merging${attempted.truncated === true ? ' (partial — the timeline check hit its page bound)' : ''} — a prior attempt; check whether the work landed another way or was rejected before starting`);
+      }
+      if (item.pathsChanged?.length) {
+        console.log(`  named paths changed since filing: ${item.pathsChanged.join(', ')}. Review the commits to verify what remains on master before starting.`);
+      }
+      if (item.pathsCheckUnknown) {
+        console.log('  named-path check unknown. Check the named paths on master before starting.');
       }
       // A timeline check that did not complete — unreadable, or cut off at
       // the page bound — prints its own caveat after the marks: the issue's
@@ -984,8 +1031,8 @@ export async function cmdFleetSupplyWork(args: string[], deps: SupplyWorkDeps = 
   const mergedByIssue = new Map<number, IssueMergedRefs>();
   const mergedUnknown: number[] = [];
   let timelinesRead = 0;
-  for (let i = 0; i < issueNumbers.length; i += TIMELINE_CONCURRENCY) {
-    await Promise.all(issueNumbers.slice(i, i + TIMELINE_CONCURRENCY).map(async issue => {
+  for (let i = 0; i < issueNumbers.length; i += TRACKER_READ_CONCURRENCY) {
+    await Promise.all(issueNumbers.slice(i, i + TRACKER_READ_CONCURRENCY).map(async issue => {
       const res = await readMerged(issue).catch(() => null);
       if (res === null) { mergedUnknown.push(issue); return; }
       timelinesRead++;
