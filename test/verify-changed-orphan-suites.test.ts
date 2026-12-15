@@ -257,6 +257,10 @@ describe('selectChangedFiles orphanSuites', () => {
       .toEqual(['contrib-mac-wt-prune', 'fleet-sync']);
     expect(ids(['contrib/mac/test-wt-prune.sh'], ['contrib/mac/test-wt-prune.sh']))
       .toEqual(['contrib-mac-wt-prune', 'fleet-sync']);
+    for (const path of ['queue-gate.sh', 'queue-reaper.sh', 'test-queue-gate.sh']) {
+      expect(ids([`contrib/mac/${path}`], [`contrib/mac/${path}`]))
+        .toEqual(['contrib-mac-queue-gate', 'fleet-sync']);
+    }
   });
 
   it('maps the restock-authority fixture to the launch precheck suite', () => {

@@ -451,6 +451,15 @@ const ORPHANED_TEST_SUITES = Object.freeze([
     inputs: [/^contrib\/mac\/(?:wt-prune\.py|wt-prune\.sh|test-wt-prune\.py|test-wt-prune\.sh)$/],
   },
   {
+    id: 'contrib-mac-queue-gate',
+    name: 'contrib mac queue gate tests',
+    file: 'contrib/mac/test-queue-gate.sh',
+    exe: 'bash',
+    args: ['contrib/mac/test-queue-gate.sh'],
+    timeout: 120,
+    inputs: [/^contrib\/mac\/(?:queue-gate\.sh|queue-reaper\.sh|test-queue-gate\.sh)$/],
+  },
+  {
     id: 'contrib-mac-release-guards',
     name: 'contrib mac release autorun guard tests',
     file: 'contrib/mac/tests/test_guards.sh',

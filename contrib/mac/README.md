@@ -1275,3 +1275,33 @@ neither, so enabling it is a separate Security-pinned change. Rules, each enforc
   `/` or `$HOME`. A missing process-cwd inventory holds everything.
 - The DISKGUARD100G floor is untouched; the report only shows free space against it.
 - Box roots are empty by default. Masbot is cleaning the box, so coordinate with Masbot before adding any.
+
+## Actions queue gate (draft PRs while CI is saturated)
+
+When GitHub Actions has more than 15 queued runs across the core repos, a new
+bridge PR is opened as a draft labeled `queue-held`; `queue-reaper.sh`
+un-drafts it, P0 first, once the queue drains. Both fail open: any `gh`
+error opens or leaves the PR as is.
+
+- `queue-gate.sh`: sourced by `publish.sh` before `gh pr create`. Call
+  `queue_gate_check` (sets `QUEUE_GATE_FLAGS` to `--draft` or empty), pass
+  `$QUEUE_GATE_FLAGS` to `gh pr create`, then `queue_gate_label "$URL" "$REPO"`.
+  Skip `gh pr merge --auto` while `QUEUE_GATE_HELD=1`; arm it after the reaper
+  readies the PR. This repo copy is not wired into `publish.sh`; wiring it is
+  a separate change to a Security-pinned script.
+- `queue-reaper.sh [--dry-run]`: idempotent, lock-protected, no model turns.
+  Run every 5 minutes from cron or launchd.
+- `bash contrib/mac/test-queue-gate.sh`: stubbed-`gh` tests.
+
+| var | default | meaning |
+|---|---|---|
+| `QUEUE_GATE_THRESHOLD` | 15 | queued runs above which PRs open as draft |
+| `QUEUE_GATE_REPOS` | core 7 | repos counted and reaped |
+| `QUEUE_REAPER_BATCH` | 3 | PRs readied per run |
+| `QUEUE_REAPER_P0_EXTRA` | `ashlrai/locus#217` | extra P0 PRs (space separated) |
+| `QUEUE_REAPER_STATE` | `~/.queue-reaper` | lock and P0 tracking |
+
+P0 means a title or label containing MEMORY, ALIVE or DRIVER, plus
+`QUEUE_REAPER_P0_EXTRA`. Non-P0 PRs wait while any P0 PR the reaper readied
+still has pending or failing checks. Install by hand like the other scripts;
+no lane copies a repo file over the live one.
