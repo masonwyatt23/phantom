@@ -1,19 +1,22 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { canonical, digest } from '../src/core/universe/artifacts.js';
 import { appendCampaignEvent, foldCampaignEvents, projectCampaign, readCampaignEvents, requestUniverseCampaignControl,
   type CampaignEvent, type CampaignEventInput } from '../src/core/universe/campaign-store.js';
 import { assertUniverseExecution, withUniverseExecution } from '../src/core/universe/execution.js';
 import { generationResources, newGenerationReceipt } from '../src/core/universe/generation.js';
 import type { UniverseCampaignDefinition, UniverseRun, UniverseSummary, UniverseTrial } from '../src/core/universe/types.js';
+import { assurePrivateStoragePath } from '../src/core/util/private-storage.js';
 
 const hooks = vi.hoisted(() => ({ beforeControlLock: undefined as (() => void) | undefined, universe: undefined as unknown }));
 vi.mock('../src/core/fleet/local-store-lock.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../src/core/fleet/local-store-lock.js')>();
   return { ...actual, acquireLocalStoreLock: (...args: Parameters<typeof actual.acquireLocalStoreLock>) => {
-    if (args[0].endsWith('/.control.lock')) {
+    // Match the file name, not a '/' suffix: Windows joins with a backslash and
+    // a separator-bound check would silently never run the interleaving.
+    if (basename(args[0]) === '.control.lock') {
       const before = hooks.beforeControlLock;
       hooks.beforeControlLock = undefined;
       before?.();
@@ -36,6 +39,21 @@ afterEach(() => {
   hooks.universe = undefined;
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
+
+/**
+ * The stores take exact-private locks anchored at an existing directory and
+ * only inspect it. mkdir's 0o700 is that privacy on POSIX alone: on Windows the
+ * mode is ignored and the directory inherits its parent's DACL, so the lock is
+ * refused and surfaces as a busy transaction or unavailable ownership. Apply
+ * the real owner and protected DACL through the production adapter instead.
+ */
+function privateStoreDirectory(...segments: [string, ...string[]]): string {
+  const directory = join(...segments);
+  mkdirSync(directory, { recursive: true, mode: 0o700 });
+  const assurance = assurePrivateStoragePath(directory, 'directory', 'secure-created', { anchorPath: directory });
+  expect(assurance, directory).toEqual(expect.objectContaining({ ok: true }));
+  return directory;
+}
 
 function fixture(): { definition: UniverseCampaignDefinition; universe: UniverseSummary; events: CampaignEvent[] } {
   const definition: UniverseCampaignDefinition = { schemaVersion: 1, id: 'review', universeId: 'fixture', feedback: true,
@@ -159,8 +177,7 @@ describe('independent campaign accounting and replay review', () => {
     const { definition, universe, events } = fixture();
     const root = realpathSync(mkdtempSync(join(tmpdir(), 'universe-review-control-')));
     roots.push(root);
-    const directory = join(root, 'campaigns', definition.id);
-    mkdirSync(directory, { recursive: true, mode: 0o700 });
+    const directory = privateStoreDirectory(root, 'campaigns', definition.id);
     appendCampaignEvent(directory, events[0]!);
     hooks.universe = universe;
     // Insert a real durable start immediately before control takes its short
@@ -214,7 +231,7 @@ describe('independent shared Universe execution ownership', () => {
   it('excludes overlapping owners between generations and releases ownership after failure', async () => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), 'universe-review-lease-')));
     roots.push(root);
-    mkdirSync(join(root, 'universes', 'fixture'), { recursive: true, mode: 0o700 });
+    privateStoreDirectory(root, 'universes', 'fixture');
     await withUniverseExecution('fixture', { root }, async () => {
       await expect(withUniverseExecution('fixture', { root }, async () => 'unexpected')).rejects.toThrow(/active execution owner/);
     });
@@ -225,8 +242,7 @@ describe('independent shared Universe execution ownership', () => {
   it('rejects a lease from another Universe or a released owner token', async () => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), 'universe-review-context-')));
     roots.push(root);
-    const directory = join(root, 'universes', 'fixture');
-    mkdirSync(directory, { recursive: true, mode: 0o700 });
+    const directory = privateStoreDirectory(root, 'universes', 'fixture');
     const released = await withUniverseExecution('fixture', { root }, async (lock) => {
       expect(() => assertUniverseExecution(join(root, 'universes', 'different'), lock)).toThrow(/ownership lost/);
       return lock;
