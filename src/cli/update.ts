@@ -40,6 +40,7 @@ import { serviceStatus } from '../core/daemon/service.js';
 import { assertResidentServiceInstallAuthorized } from '../core/daemon/service-install-authority.js';
 import { queryServeService } from './dashboard.js';
 import { desktopUpdateProfileForPackage, type DesktopUpdateProfile } from '../core/desktop/update-manifest.js';
+import { compareVersions } from '../core/drive/nodes/phm-version.js';
 import { detectReleaseDirectory, updateReleaseDirectory } from '../core/update/release-directory.js';
 import { probeNpmRegistry } from '../core/update/registry.js';
 import {
@@ -412,12 +413,14 @@ async function runNpmChannel(parsed: ParsedUpdateArgs, repoRoot: string, identit
   const latest = metadata?.name === packageName && typeof metadata.version === 'string'
     && /^\d+\.\d+\.\d+$/.test(metadata.version) ? metadata.version : null;
 
-  const upToDate = latest !== null && localVersion !== null && latest === localVersion;
+  const ahead = latest !== null && localVersion !== null && compareVersions(localVersion, latest) > 0;
+  const upToDate = ahead || (latest !== null && latest === localVersion);
 
-  // Flat status message (avoid a nested ternary for the three states).
   let message: string;
   if (latest === null) {
     message = probe.reachable ? 'registry metadata unavailable' : 'registry unreachable - could not check for updates';
+  } else if (ahead) {
+    message = `installed version ${localVersion} is newer than the registry version ${latest}`;
   } else if (upToDate) {
     message = 'up to date';
   } else {
@@ -444,6 +447,7 @@ async function runNpmChannel(parsed: ParsedUpdateArgs, repoRoot: string, identit
     out(bold('  phm update') + gray('  — npm channel'), false);
     out(`  installed: ${cyan(localVersion ?? 'unknown')}`, false);
     out(`  latest:    ${latest === null ? yellow('unknown (registry unreachable)') : cyan(latest)}`, false);
+    if (ahead) out(`  ${message}`, false);
     out('', false);
   }
 
@@ -462,7 +466,8 @@ async function runNpmChannel(parsed: ParsedUpdateArgs, repoRoot: string, identit
     const fresh = readNpmUpdateIdentity(repoRoot);
     if (fresh.profile.name !== identity.profile.name || fresh.version !== identity.version) return refuseNpmIdentity(jsonMode);
   } catch { return refuseNpmIdentity(jsonMode); }
-  const install = spawnSync('npm', ['install', '-g', `${packageName}@latest`], {
+  // Install the version checked above even if the latest tag moves meanwhile.
+  const install = spawnSync('npm', ['install', '-g', `${packageName}@${latest}`], {
     encoding: 'utf8',
     stdio: jsonMode ? 'pipe' : 'inherit',
     timeout: 300_000,
