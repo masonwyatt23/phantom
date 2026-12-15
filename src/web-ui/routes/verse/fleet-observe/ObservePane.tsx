@@ -28,6 +28,7 @@ import { verseAccountsQuery } from '../usage/usage-queries.js';
 import { projectAccountsSnapshot } from '../usage/usage-contract.js';
 import { VERSE_AGENT_ROSTER_PATH } from '../../../../core/verse/agent-roster-path.js';
 import { ObserveFacts } from './ObserveFacts.js';
+import { idleLaneIncidents } from './idle-lanes.js';
 import { heldIncidents, readComms, readGauges, readLanes, readMerges, readRoster, readSessions } from './observe-model.js';
 import styles from './fleet-observe.module.css';
 
@@ -66,7 +67,8 @@ export function ObservePane({ visible, host }: PaneProps) {
   const { comms, incidents } = useMemo(() => readComms(bus.data), [bus.data]);
   const roster = useMemo(() => rosterQuery.data === undefined ? null : readRoster(rosterQuery.data), [rosterQuery.data]);
   const generatedAt = snapshot && typeof snapshot === 'object' && 'generatedAt' in snapshot && typeof snapshot.generatedAt === 'string' ? snapshot.generatedAt : null;
-  const held = heldIncidents(lanes);
+  const held = useMemo(() => heldIncidents(lanes), [lanes]);
+  const idle = useMemo(() => idleLaneIncidents(lanes), [lanes]);
 
   if (snapshot === null) return <p className={styles.message}>Observe is not in this build</p>;
   if (snapshot === undefined) return <div className={styles.root} role="status">{runs.status === 'error' ? 'The fleet could not be read.' : <><span>Reading the fleet…</span><SkeletonLine /><SkeletonLine /></>}</div>;
@@ -149,8 +151,9 @@ export function ObservePane({ visible, host }: PaneProps) {
 
     <section className={styles.region} aria-label="Incidents">
       <h3 className={styles.title}>Incidents</h3>
-      {incidents.length + held.length === 0 ? <p className={styles.quiet}>No open incidents.</p> : <ul className={styles.list}>
+      {incidents.length + held.length + idle.length === 0 ? <p className={styles.quiet}>No open incidents.</p> : <ul className={styles.list}>
         {held.map((text) => <li key={text} className={styles.row} data-tone="danger"><span className={styles.text}>{text}</span></li>)}
+        {idle.map((text) => <li key={text} className={styles.row} data-tone="warn"><span className={styles.text}>{text}</span></li>)}
         {incidents.slice(0, 8).map((i) => <li key={i.id} className={styles.row} data-tone="danger"><span className={styles.text}>{i.text}</span>
           {i.url ? <a href={i.url} target="_blank" rel="noopener noreferrer" aria-label={`GitHub run for ${i.text}`}>Run</a> : null}</li>)}
       </ul>}
