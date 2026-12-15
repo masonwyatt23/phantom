@@ -231,13 +231,23 @@ export async function cmdCommsOwnerStatus(json: boolean, options = ownerThreadOp
 export async function cmdCommsOwner(args: string[], options = ownerThreadOptions(), deps: CommsOwnerThreadDeps = {}): Promise<number> {
   const verb = args[0];
   if (verb === 'thread') {
+    // --json can sit after the flag that fails, so the usage refusal reads it
+    // off raw argv, like the sibling comms read verbs: a --json consumer gets
+    // the standard command envelope on stdout while stderr keeps the text.
+    const refuse = (stderr: string): number => {
+      if (args.includes('--json')) {
+        console.log(JSON.stringify({ schemaVersion: 1, command: 'thread', readOnly: true,
+          error: { code: 'usage', message: stderr, fix: 'Run: phm comms thread --help' } }));
+      }
+      console.error(stderr);
+      return 2;
+    };
     const bad = rejectUnknownOptions(args.slice(1), { flags: ['--json', '--awaiting', '--undelivered', '--mirror-pending', '--watch', '--new-only'], values: ['--limit', '--channel', '--direction', '--since', '--before-at', '--contains', '--reply-to', '--frame', '--interval-ms', '--max-samples'] });
-    if (bad) { console.error(bad.message); console.error(THREAD_USAGE); return 2; }
+    if (bad) { return refuse(`${bad.message}\n${THREAD_USAGE}`); }
     const limitRaw = args[args.indexOf('--limit') + 1];
     const limit = args.includes('--limit') ? Number(limitRaw) : 200;
     if (args.includes('--limit') && (!Number.isInteger(limit) || limit < 1 || limit > 200)) {
-      console.error(THREAD_USAGE);
-      return 2;
+      return refuse(THREAD_USAGE);
     }
     // The same --frame rule every bus and comms read applies: one of the
     // session CLIs; a missing or unknown value is a usage error, and the
@@ -246,8 +256,7 @@ export async function cmdCommsOwner(args: string[], options = ownerThreadOptions
     const frame = frameValue !== undefined && (BUS_CLIS as readonly string[]).includes(frameValue)
       ? frameValue as BusCli : undefined;
     if (args.includes('--frame') && frame === undefined) {
-      console.error(THREAD_USAGE);
-      return 2;
+      return refuse(THREAD_USAGE);
     }
     // --watch streams the view as JSONL snapshots — the same rule every
     // comms and bus watch applies: it takes no --frame (a frame renders one
@@ -257,12 +266,10 @@ export async function cmdCommsOwner(args: string[], options = ownerThreadOptions
     const watch = args.includes('--watch');
     const newOnly = args.includes('--new-only');
     if (!watch && (newOnly || args.includes('--interval-ms') || args.includes('--max-samples'))) {
-      console.error(THREAD_USAGE);
-      return 2;
+      return refuse(THREAD_USAGE);
     }
     if (watch && frame !== undefined) {
-      console.error(THREAD_USAGE);
-      return 2;
+      return refuse(THREAD_USAGE);
     }
     let intervalMs = 1_000;
     let maxSamples: number | undefined;
@@ -271,8 +278,7 @@ export async function cmdCommsOwner(args: string[], options = ownerThreadOptions
         const raw = args[args.indexOf('--interval-ms') + 1]!;
         const parsedInterval = /^\d+$/.test(raw) ? Number(raw) : NaN;
         if (!Number.isSafeInteger(parsedInterval) || parsedInterval < 1_000 || parsedInterval > 60_000) {
-          console.error(THREAD_USAGE);
-          return 2;
+          return refuse(THREAD_USAGE);
         }
         intervalMs = parsedInterval;
       }
@@ -280,17 +286,14 @@ export async function cmdCommsOwner(args: string[], options = ownerThreadOptions
         const raw = args[args.indexOf('--max-samples') + 1]!;
         const parsedSamples = /^\d+$/.test(raw) ? Number(raw) : NaN;
         if (!Number.isSafeInteger(parsedSamples) || parsedSamples < 1 || parsedSamples > 10_000) {
-          console.error(THREAD_USAGE);
-          return 2;
+          return refuse(THREAD_USAGE);
         }
         maxSamples = parsedSamples;
       }
     }
     const parsed = parseOwnerThreadFilterArgs(args);
     if (parsed.error !== undefined) {
-      console.error(parsed.error);
-      console.error(THREAD_USAGE);
-      return 2;
+      return refuse(`${parsed.error}\n${THREAD_USAGE}`);
     }
     // --awaiting, --undelivered and --mirror-pending are live-window slices
     // the archive read never takes, so they stay out of the shared filter

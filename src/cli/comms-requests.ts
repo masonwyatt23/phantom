@@ -87,7 +87,15 @@ export async function runCommsRequestsCli(args: string[], usage: string, deps: C
     console.log(usage);
     return 0;
   }
+  // --json can sit after the flag that fails, so the refusal reads raw argv:
+  // a --json consumer gets the standard command envelope on stdout while
+  // stderr keeps the refusal message and the full usage.
   const invalid = (message?: string): number => {
+    if (args.includes('--json')) {
+      console.log(JSON.stringify({ schemaVersion: 1, command: 'requests', readOnly: true,
+        error: { code: 'usage', message: message === undefined ? usage : `${message}\n${usage}`,
+          fix: 'Run: phm comms requests --help' } }));
+    }
     if (message !== undefined) console.error(message);
     console.error(usage);
     return 2;
