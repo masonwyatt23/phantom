@@ -171,8 +171,8 @@ macOS and the login keychain.
 **`npm run gate`** (`scripts/gate.mjs`) runs, and prints one table with a final
 `GATE PASS` or `GATE FAIL`:
 
-- in parallel: the root build (tsc, then `scripts/copy-assets.mjs` from `npm run build`, so
-  `dist/core/web/public/` exists in a fresh worktree), the typecheck
+- in parallel: the root build (tsc, then the authority surface and static assets from
+  `npm run build`, which write `dist/authority-surface.json` and `dist/core/web/public/`), the typecheck
   (`npm run typecheck:fast` — the native compiler on every tsconfig project), eslint
   (cached), the real-I/O lane guard, the Verse sync-I/O guard, the quarantine-ledger
   verifier, the docs check and the test-name check;

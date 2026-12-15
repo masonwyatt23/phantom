@@ -298,6 +298,26 @@ describe('production daemon-state atomic quarantine evidence capability', () => 
 });
 
 describe('daemon state quarantine dry-run plan', () => {
+  it('refuses an identical-byte replacement during the timestamp settle window', () => {
+    const bytes = writeState(malformedState());
+    const source = daemonStatePath();
+    const ctimeMs = Number(fs.lstatSync(source, { bigint: true }).ctimeNs / 1_000_000n);
+    vi.spyOn(Date, 'now').mockReturnValue(ctimeMs);
+    const wait = vi.spyOn(Atomics, 'wait').mockImplementationOnce(() => {
+      fs.renameSync(source, `${source}.old`);
+      fs.writeFileSync(source, bytes, { mode: 0o600 });
+      return 'timed-out';
+    });
+
+    expect(preview(bytes)).toMatchObject({
+      ok: false,
+      reason: 'source-unreadable',
+      detail: 'source-changed-while-settling',
+    });
+    expect(wait).toHaveBeenCalledOnce();
+    expect(fs.existsSync(daemonStateRecoveryPlanPath(PLAN_ID))).toBe(false);
+  });
+
   it('binds an immutable plan to the exact source without changing daemon.json', () => {
     const bytes = writeState(malformedState());
     const result = preview(bytes);

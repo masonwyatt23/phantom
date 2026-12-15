@@ -390,12 +390,13 @@ describe('gate data files', () => {
     }
   });
 
-  it('the build step runs tsc, then the asset copy from `npm run build` (dist/core/web/public/ in a fresh worktree)', () => {
+  it('generates the authority surface and copies static assets after compiling', () => {
     const commands = buildCommands({ nodeBin: 'node', tscBin: 'TSC', tsBuildInfoFile: '.ashlr-gate/tsc.tsbuildinfo' });
     expect(commands[0]).toEqual({ cmd: 'node', args: ['TSC', '-p', 'tsconfig.json', '--incremental', '--tsBuildInfoFile', '.ashlr-gate/tsc.tsbuildinfo'] });
-    expect(commands.slice(1).map((c) => c.args)).toEqual(GATE_BUILD_ASSET_SCRIPTS.map((script) => [script]));
-    // test/activation-readiness-package.test.ts reads dist/core/web/public/app.js; copy-assets writes it.
-    expect(GATE_BUILD_ASSET_SCRIPTS).toContain('scripts/copy-assets.mjs');
+    expect(commands.slice(1)).toEqual([
+      { cmd: 'node', args: ['scripts/authority-surface.mjs'] },
+      { cmd: 'node', args: ['scripts/copy-assets.mjs'] },
+    ]);
     expect(readFileSync(join(repoRoot, 'scripts/copy-assets.mjs'), 'utf8')).toContain("join(repoRoot, 'dist', 'core', 'web', 'public')");
   });
 
