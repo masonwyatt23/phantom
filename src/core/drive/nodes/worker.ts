@@ -1,4 +1,4 @@
-import { validNodeTask } from './task.js';
+import { validNodeTaskForJob } from './task.js';
 import { spawn, spawnSync } from 'node:child_process';
 import { lstatSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -207,7 +207,7 @@ export async function runNodeWorker(config: PoolConfig, runner: string, light = 
       try { released = callPool(config, 'release', decline ? [...lease, '--decline'] : lease).result['released'] === true; } catch { /* expiry fences it */ }
       return { held, ...extra, released };
     };
-    if (job?.task !== undefined && (job.pack !== 'codex-file' || !validNodeTask(job.task))) return refuse('invalid-task', true);
+    if (job?.task !== undefined && !validNodeTaskForJob(job.task, job.pack, job.id)) return refuse('invalid-task', true);
     if (!validId(job?.id) || !Array.isArray(job.requires) || !job.requires.some(c => lanes.includes(c)) ||
         job.requires.some(c => !capabilities.includes(c)) || job.secrets.length || (light && !lightRecipe(job))) return refuse('unsupported-job', true);
     // A non-empty `packs` reply is the runner's own authoritative list: a job

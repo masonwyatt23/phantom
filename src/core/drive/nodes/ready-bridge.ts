@@ -14,7 +14,7 @@ import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { closeSync, constants, existsSync, readFileSync, readdirSync, renameSync, realpathSync, unlinkSync, writeFileSync, writeSync, openSync, fstatSync, readSync } from 'node:fs';
 import { join, sep } from 'node:path';
-import { NODE_TASK_LIMIT, validNodeTask, nodeTaskArgs, type EmbeddedNodeTask } from './task.js';
+import { NODE_TASK_LIMIT, NODE_TASK_REF_MAX, validNodeTask, nodeTaskArgs, type EmbeddedNodeTask } from './task.js';
 import { nodeModelLaneCaps, type DriveNodes, type JobView, type NodeView, type WithdrawOutcome } from './index.js';
 import { NODE_HEARTBEAT_MS, validCap } from './state.js';
 import { NODE_OFFLINE_MS, type RouteAssignment } from './router.js';
@@ -30,8 +30,8 @@ export const NODE_BRIDGE_SCHEMA = 'phantom.node-bridge.v1';
 export const NODE_BRIDGE_LEASE_PREFIX = 'RQ-BATCH-NODE-';
 /** Read-only ready rows map to the runner's `<lane>-file` pack (codex exec, read-only sandbox). */
 export const NODE_BRIDGE_READ_ONLY_KINDS = /^RQ-(?:REVIEW|RESEARCH|AUDIT)-/;
-/** Code-writing rows need a worktree-capable `<lane>-worktree` pack. Designed, not shipped: inert. */
-export const NODE_BRIDGE_WORKTREE_PACK_ENABLED = false;
+/** Code-writing rows are routable when a node advertises the required `<lane>-worktree` pack. */
+export const NODE_BRIDGE_WORKTREE_PACK_ENABLED = true;
 
 /** The phm-node-worker/v1 pack a row needs; a node must advertise `pack:<name>` from its runner probe. */
 export function remotePackFor(job: string, cap: string): { pack: string; writes: boolean } {
@@ -164,7 +164,7 @@ function reservesReadyId(row: ReadyRow): boolean {
 
 /** Pure eligibility plan. Unknown slot telemetry is `null` and never admits a row. */
 export function planNodeBridge(input: BridgeRouterView & {
-  rows: ReadyRow[]; claimed: (job: string) => boolean; now: number; maxPerPass?: number;
+  rows: ReadyRow[]; claimed: (job: string) => boolean; now: number; maxPerPass?: number; jobPrefixes?: readonly string[];
 }): { nodes: BridgeNodeView[]; rows: BridgeRowDecision[] } {
   const joined = input.nodes.filter(n => n.live && n.routingLive !== false);
   const heartbeatAge = (n: NodeView) => n.heartbeatAt > 0 && n.heartbeatAt <= input.now
@@ -306,6 +306,7 @@ export function planNodeBridge(input: BridgeRouterView & {
       if (spec['exclusive'] === true) reasons.push('exclusive');
       if (LOCAL_LANES.has(lane) || LOCAL_LANES.has(row.lane)) reasons.push('local_execution_required');
       else if (!cap) reasons.push('lane_not_remote');
+      if (input.jobPrefixes && !input.jobPrefixes.some(prefix => row.job.startsWith(prefix))) reasons.push('prefix_not_allowed');
       const dc = spec['data_class'];
       if (dc !== undefined && (typeof dc !== 'string' || !Object.prototype.hasOwnProperty.call(DATA_CLASSES, dc))) reasons.push('data_class_invalid');
       else if (typeof dc === 'string' && DATA_CLASSES[dc]! > DATA_CLASSES[REMOTE_CLEARANCE]!) reasons.push('data_class_exceeded');
@@ -341,34 +342,50 @@ function readText(path: string): string | null {
 }
 
 /** Bounded, no-follow read of a ready row's prompt, confined to <queue>/prompts. Errors carry a code, never text. */
-function readBridgeTask(host: NodeBridgeHost, row: ReadyRow): EmbeddedNodeTask {
-  let fd: number | undefined;
+function readBridgePrompt(host: NodeBridgeHost, row: ReadyRow, limit: number): Buffer {
   try {
     const path = row.line.split('\t')[4]!;
     const prompts = join(realpathSync(queueDir(host)), 'prompts');
     if (realpathSync(prompts) !== prompts) throw new Error('task_unavailable');
     if (!realpathSync(path).startsWith(prompts + sep)) throw new Error('task_unavailable');
-    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-    if (!fstatSync(fd).isFile()) throw new Error('task_unavailable');
-    if (fstatSync(fd).size > NODE_TASK_LIMIT) throw new Error('task_oversize');
-    const bytes = Buffer.alloc(NODE_TASK_LIMIT + 1);
-    let size = 0;
-    while (size < bytes.length) {
-      const n = readSync(fd, bytes, size, bytes.length - size, null);
-      if (!n) break;
-      size += n;
-    }
-    if (size > NODE_TASK_LIMIT) throw new Error('task_oversize');
-    const content = bytes.subarray(0, size);
-    const text = content.toString('utf8');
-    if (scrubSecrets(text) !== text) throw new Error('task_secret_shaped');
-    const task = { text, sha256: createHash('sha256').update(content).digest('hex') };
-    if (!Buffer.from(text).equals(content) || !validNodeTask(task)) throw new Error('task_invalid');
-    return task;
+    const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    try {
+      const stat = fstatSync(fd);
+      if (!stat.isFile()) throw new Error('task_unavailable');
+      if (stat.size > limit) throw new Error('task_oversize');
+      const bytes = Buffer.alloc(limit + 1);
+      let size = 0;
+      while (size < bytes.length) {
+        const n = readSync(fd, bytes, size, bytes.length - size, null);
+        if (!n) break;
+        size += n;
+      }
+      if (size > limit) throw new Error('task_oversize');
+      return bytes.subarray(0, size);
+    } finally { closeSync(fd); }
   } catch (error) {
-    if (error instanceof Error && ['task_oversize', 'task_invalid', 'task_secret_shaped'].includes(error.message)) throw error;
+    if (error instanceof Error && error.message === 'task_oversize') throw error;
     throw new Error('task_unavailable');
-  } finally { if (fd !== undefined) closeSync(fd); }
+  }
+}
+
+function readBridgeTask(host: NodeBridgeHost, row: ReadyRow): EmbeddedNodeTask {
+  const content = readBridgePrompt(host, row, NODE_TASK_LIMIT);
+  const text = content.toString('utf8');
+  if (scrubSecrets(text) !== text) throw new Error('task_secret_shaped');
+  const task = { text, sha256: createHash('sha256').update(content).digest('hex') };
+  if (!Buffer.from(text).equals(content) || !validNodeTask(task)) throw new Error('task_invalid');
+  return task;
+}
+
+/** Worktree runners verify this digest against their staged copy of the prompt. */
+function readBridgeTaskRef(host: NodeBridgeHost, row: ReadyRow): EmbeddedNodeTask {
+  const content = readBridgePrompt(host, row, NODE_TASK_REF_MAX);
+  const digest = createHash('sha256').update(content).digest('hex');
+  const text = `node-bridge-task-ref/v1\njob=${row.job}\nprompt=sha256:${digest}\nbytes=${content.length}\n`;
+  const task = { text, sha256: createHash('sha256').update(text).digest('hex') };
+  if (!validNodeTask(task)) throw new Error('task_invalid');
+  return task;
 }
 
 function readRows(host: NodeBridgeHost): { text: string; rows: ReadyRow[] } {
@@ -569,6 +586,7 @@ export interface NodeBridgeOptions {
   lock?: AcquireDispatcherLock;
   pendingTtlMs?: number;
   maxPerPass?: number;
+  jobPrefixes?: readonly string[];
   signal?: AbortSignal;
   /** Wall-clock end of the pass: no router call starts unless it can finish before it. */
   deadlineAt?: number;
@@ -612,7 +630,8 @@ export async function runNodeBridge(opts: NodeBridgeOptions): Promise<NodeBridge
     });
     const bridged = new Set(manifests.map(m => m.job));
     const plan = planNodeBridge({ rows: fresh.rows, claimed: j => bridged.has(j) || claimedLocally(host, j),
-      ...view, now, ...(opts.maxPerPass !== undefined ? { maxPerPass: opts.maxPerPass } : {}) });
+      ...view, now, ...(opts.maxPerPass !== undefined ? { maxPerPass: opts.maxPerPass } : {}),
+      ...(opts.jobPrefixes !== undefined ? { jobPrefixes: opts.jobPrefixes } : {}) });
     report.nodes = plan.nodes;
     report.rows = plan.rows;
     return plan;
@@ -716,9 +735,8 @@ export async function runNodeBridge(opts: NodeBridgeOptions): Promise<NodeBridge
       const id = bridgeLeaseOwner(decision.job);
       if (!row || claimedLocally(host, decision.job) || existsSync(join(batchesDir(host), `${id}.json`))) { report.lostRace.push(decision.job); continue; }
       let task: EmbeddedNodeTask | undefined;
-      if (decision.pack === 'codex-file') {
-        // Embed the bounded prompt so the receiving host needs no access to this host's prompt root.
-        try { task = readBridgeTask(host, row); }
+      if (decision.pack === 'codex-file' || decision.pack?.endsWith('-worktree')) {
+        try { task = decision.pack === 'codex-file' ? readBridgeTask(host, row) : readBridgeTaskRef(host, row); }
         catch (error) {
           decision.offload = false;
           decision.reasons.push((error as Error).message);

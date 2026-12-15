@@ -1,11 +1,13 @@
 import { spawn, type spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { afterEach, describe, expect, it } from 'vitest';
 import { DriveNodes, type NodesState, type NodesStore } from '../src/core/drive/nodes/index.js';
 import { NODE_BRIDGE_CALL_MS, NODE_BRIDGE_PASS_BUDGET_MS, bridgeLeaseOwner, localBridgeRouter, nodeBridgeHeldFix, nodeBridgeInertFix, nodeBridgeReadiness, runNodeBridge, type BridgeRouter, type NodeBridgeHost } from '../src/core/drive/nodes/ready-bridge.js';
+import { readNodeBridgeConfig } from '../src/core/drive/nodes/ready-bridge-run.js';
 import { emptyState } from '../src/core/drive/nodes/state.js';
 import { probeNodeLanes } from '../src/core/drive/nodes/worker.js';
 import { probeRunnerPacks } from '../src/core/drive/nodes/runner-packs.js';
@@ -23,6 +25,8 @@ class MemoryStore implements NodesStore {
 const roots: string[] = [];
 afterEach(() => { for (const r of roots.splice(0)) rmSync(r, { recursive: true, force: true }); });
 const READ = ['codex', 'pack:codex-file'];
+const WORKTREE = [{ id: 'air-w4', caps: ['codex', 'pack:codex-worktree'], slots: 2 }];
+const sha256 = (value: string | Buffer) => createHash('sha256').update(value).digest('hex');
 const row = (job: string, lane = 'codex-cmp', spec?: object) =>
   [job, 'phantom', lane, 'work', `/prompts/${job}.md`, ...(spec ? [JSON.stringify(spec)] : [])].join('\t');
 
@@ -34,7 +38,7 @@ function fixture(rows: string[], nodes: { id: string; caps: string[]; slots?: nu
   for (const file of ['dispatchd.py', 'desktop_update_interlock.py']) {
     copyFileSync(resolve('contrib/mac', file), join(host.runsRoot, 'bin', file));
   }
-  // codex-file offload embeds the prompt: materialize each row's absolute
+  // Offload reads the prompt: materialize each row's absolute
   // /prompts/<job>.md cell as a real file inside queue/prompts, as live rows do.
   const byJob = new Map<string, string>();
   const materialized = rows.map(r => {
@@ -80,6 +84,75 @@ describe('ready.tsv -> node router bridge', () => {
     expect(f.ready()).toBe('');
     expect(f.nodes.view(['ashlr']).jobs).toEqual([expect.objectContaining({ id: 'ready:RQ-REVIEW-A:1', state: 'pending',
       pack: 'codex-file', secrets: [] })]);
+    const text = readFileSync(f.line('RQ-REVIEW-A').split('\t')[4]!, 'utf8');
+    expect(f.nodes.pull(f.sessions.get('air-w4')!)?.job.task).toEqual({ text, sha256: sha256(text) });
+  });
+
+  it('routes a worktree prompt reference to a node advertising the pack', async () => {
+    const job = 'RQ-PHX-RW3-100';
+    const f = fixture([row(job)], WORKTREE);
+    const prompt = Buffer.from(`${'a'.repeat(64)}\n${'é'.repeat(32 * 1024)}\n`);
+    writeFileSync(f.line(job).split('\t')[4]!, prompt);
+    expect((await f.pass(false)).rows[0]).toMatchObject({ offload: true, pack: 'codex-worktree',
+      nodeId: 'air-w4', requires: ['codex', 'pack:codex-worktree'] });
+    expect((await f.pass()).claimed).toEqual([job]);
+    const text = `node-bridge-task-ref/v1\njob=${job}\nprompt=sha256:${sha256(prompt)}\nbytes=${prompt.length}\n`;
+    expect(f.nodes.pull(f.sessions.get('air-w4')!)?.job.task).toEqual({ text, sha256: sha256(text) });
+  });
+
+  it('applies the prefix allowlist before allocating claims', async () => {
+    const earlier = 'RQ-PHX-OTHER-1';
+    const job = 'RQ-PHX-RW3-100';
+    const f = fixture([row(earlier), row(job)], WORKTREE);
+    expect((await f.pass(false)).rows.filter(r => r.offload).map(r => r.job)).toEqual([earlier, job]);
+    const report = await f.pass(true, { jobPrefixes: ['RQ-PHX-RW2-', 'RQ-PHX-RW3-'], maxPerPass: 1 });
+    expect(report.rows[0]).toMatchObject({ offload: false, reasons: ['prefix_not_allowed'] });
+    expect(report.claimed).toEqual([job]);
+    expect(f.ready()).toBe(f.line(earlier) + '\n');
+  });
+
+  it('accepts only valid optional job prefixes in the bridge config', () => {
+    const f = fixture([]);
+    const config = { enabled: true, owner: 'ashlr' };
+    const read = (extra: object) => {
+      writeFileSync(join(f.host.runsRoot, 'node-bridge.json'), JSON.stringify({ ...config, ...extra }));
+      return readNodeBridgeConfig(f.host.runsRoot);
+    };
+    expect(read({})).toEqual(config);
+    const jobPrefixes = ['RQ-PHX-RW3-', 'ABC'];
+    expect(read({ jobPrefixes })).toEqual({ ...config, jobPrefixes });
+    for (const invalid of [[], Array(17).fill('ABC'), ['rq-lower'], ['AB'], ['A'.repeat(65)], [1], 'ABC', null]) {
+      expect(read({ jobPrefixes: invalid })).toBe('invalid');
+    }
+    expect(read({ jobPrefixes, other: true })).toBe('invalid');
+  });
+
+  it.each([
+    ['oversize', 'task_oversize'], ['outside', 'task_unavailable'], ['symlink', 'task_unavailable'],
+  ])('leaves a worktree row ready when its prompt is %s', async (kind, reason) => {
+    const job = 'RQ-PHX-RW3-100';
+    const f = fixture([row(job)], WORKTREE);
+    const path = f.line(job).split('\t')[4]!;
+    const readyPath = join(f.host.runsRoot, 'queue', 'ready.tsv');
+    if (kind === 'oversize') writeFileSync(path, Buffer.alloc(256 * 1024 + 1));
+    if (kind === 'outside') {
+      const outside = join(f.host.runsRoot, `${job}.md`);
+      writeFileSync(outside, 'Outside prompts.\n');
+      writeFileSync(readyPath, f.ready().replace(path, outside));
+    }
+    if (kind === 'symlink') {
+      const target = join(f.host.runsRoot, 'queue', 'prompts', 'target.md');
+      writeFileSync(target, 'Inside prompts.\n');
+      rmSync(path);
+      symlinkSync(target, path);
+    }
+    const ready = f.ready();
+    const report = await f.pass();
+    expect(report.rows[0]).toMatchObject({ offload: false, reasons: [reason] });
+    expect(report.claimed).toEqual([]);
+    expect(f.ready()).toBe(ready);
+    expect(existsSync(f.lease(job))).toBe(false);
+    expect(f.nodes.view(['ashlr']).jobs).toEqual([]);
   });
 
   it('ranks a row toward the faster measured host when the router reports latency', async () => {
@@ -167,7 +240,7 @@ describe('ready.tsv -> node router bridge', () => {
     const report = await f.pass();
     expect(Object.fromEntries(report.rows.map(r => [r.job, r.reasons]))).toEqual({
       'RQ-REVIEW-EX': ['exclusive'], 'RQ-REVIEW-LOC': ['local_execution_required'], 'RQ-REVIEW-DC': ['data_class_exceeded'],
-      'RQ-REVIEW-CL': ['lane_mismatch'], 'RQ-REVIEW-DV': ['lane_not_remote'], 'RQ-FEAT-W': ['pack_inert'],
+      'RQ-REVIEW-CL': ['lane_mismatch'], 'RQ-REVIEW-DV': ['lane_not_remote'], 'RQ-FEAT-W': ['node_pack_unsupported'],
       'RQ-REVIEW-T': ['requirement_unverifiable'] });
     expect(report.claimed).toEqual([]);
   });

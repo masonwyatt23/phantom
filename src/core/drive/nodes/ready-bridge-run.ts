@@ -11,7 +11,9 @@ import { callPool, readPoolConfig } from './pool-host.js';
 import { localBridgeRouter, poolBridgeRouter, runNodeBridge, type BridgeRouter, type NodeBridgeReport } from './ready-bridge.js';
 import { validId } from './state.js';
 
-export interface NodeBridgeConfig { enabled: boolean; owner: string | null; maxPerPass?: number; pendingTtlMs?: number }
+export interface NodeBridgeConfig {
+  enabled: boolean; owner: string | null; maxPerPass?: number; pendingTtlMs?: number; jobPrefixes?: readonly string[];
+}
 
 /** `$ASHLR_HOME/node-bridge.json`. Missing means disabled; garbage is refused, never guessed. */
 export function readNodeBridgeConfig(home: string = ashlrHome()): NodeBridgeConfig | 'invalid' {
@@ -20,9 +22,11 @@ export function readNodeBridgeConfig(home: string = ashlrHome()): NodeBridgeConf
   try {
     const raw = JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>;
     const int = (v: unknown, max: number) => v === undefined || (Number.isSafeInteger(v) && (v as number) > 0 && (v as number) <= max);
+    const prefixes = (v: unknown) => v === undefined || (Array.isArray(v) && v.length >= 1 && v.length <= 16 &&
+      v.every(prefix => typeof prefix === 'string' && /^[A-Z][A-Z0-9-]{2,63}$/.test(prefix)));
     if (!raw || typeof raw !== 'object' || typeof raw['enabled'] !== 'boolean' || !validId(raw['owner']) ||
-        !int(raw['maxPerPass'], 32) || !int(raw['pendingTtlMs'], 24 * 3_600_000) ||
-        Object.keys(raw).some(k => !['enabled', 'owner', 'maxPerPass', 'pendingTtlMs'].includes(k))) return 'invalid';
+        !int(raw['maxPerPass'], 32) || !int(raw['pendingTtlMs'], 24 * 3_600_000) || !prefixes(raw['jobPrefixes']) ||
+        Object.keys(raw).some(k => !['enabled', 'owner', 'maxPerPass', 'pendingTtlMs', 'jobPrefixes'].includes(k))) return 'invalid';
     return raw as unknown as NodeBridgeConfig;
   } catch { return 'invalid'; }
 }
@@ -54,6 +58,7 @@ export async function runConfiguredNodeBridge(opts: NodeBridgeRunOptions): Promi
     host, router, owner, apply: opts.apply, now, inert,
     ...(config !== 'invalid' && config.maxPerPass ? { maxPerPass: config.maxPerPass } : {}),
     ...(config !== 'invalid' && config.pendingTtlMs ? { pendingTtlMs: config.pendingTtlMs } : {}),
+    ...(config !== 'invalid' && config.jobPrefixes !== undefined ? { jobPrefixes: config.jobPrefixes } : {}),
     ...(opts.signal ? { signal: opts.signal } : {}),
     ...(opts.deadlineAt !== undefined ? { deadlineAt: opts.deadlineAt } : {}),
   });

@@ -125,6 +125,7 @@ const NODE_BRIDGE_ROW_REASONS = [
   'exclusive',
   'local_execution_required',
   'lane_not_remote',
+  'prefix_not_allowed',
   'data_class_invalid',
   'data_class_exceeded',
   'requirement_unverifiable',

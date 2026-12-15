@@ -1026,7 +1026,9 @@ deadline (or on daemon shutdown) it sends SIGTERM, then SIGKILL after 2 s
 if the child has not exited. The tick does not wait for this cleanup, and
 the next pass cannot start until the previous child closes. Direct live
 ticks wait at most for the deadline, with no abort grace. Optional settings are `maxPerPass`
-(default 4) and `pendingTtlMs` (default 300000).
+(default 4), `pendingTtlMs` (default 300000), and `jobPrefixes`. Use
+`"jobPrefixes": ["RQ-PHX-RW3-"]` to offer only rows with that job ID prefix.
+The array must contain 1 to 16 strings. Each must match `^[A-Z][A-Z0-9-]{2,63}$`.
 
 The bridge counts fresh measured slots once per physical host and enforces
 each worker's advertised limit on its own assignments. A worker capped at
@@ -1126,10 +1128,10 @@ A row stays local with one of these reasons: `invalid_row`,
 `duplicate_row`, `host_bound_job` (`RQ-FIX-MAIN-`,
 `RQ-REL-`, `RQ-DESK-`, `RQ-BATCH-`), `local_claim_present`, `exclusive`,
 `local_execution_required` (`codex-local`, `omlx`), `lane_not_remote` (`devin`,
-`claude-api`), `data_class_exceeded` (above `internal`, the clearance
+`claude-api`), `prefix_not_allowed`, `data_class_exceeded` (above `internal`, the clearance
 work_market gives remote built-ins), `requirement_unverifiable` (`min_tier`,
 `max_tier` or `max_cost_class`, which no node reports), `need_not_routable`,
-`no_live_node`, `lane_mismatch`, `pack_inert`, `node_pack_unsupported`,
+`no_live_node`, `lane_mismatch`, `node_pack_unsupported`,
 `caps_missing`, `auth_missing` (the row needs `gh` and no capable node reports
 working GitHub auth), `slots_unknown` (every eligible node lacks a measured
 node or shared host slot budget), `pass_limit` or `no_free_slot`. Free slots are a node's
@@ -1175,16 +1177,13 @@ read-only sandbox.
 | Ready row | Remote pack | Status |
 | --- | --- | --- |
 | Read-only review or research (`RQ-REVIEW-`, `RQ-RESEARCH-`, `RQ-AUDIT-` on a codex lane) | `codex-file` | Routable to nodes that advertise `pack:codex-file` |
-| Code-writing rows (all other kinds) | `codex-worktree` | Designed, inert (`pack_inert`) |
+| Code-writing rows (all other kinds) | `<lane>-worktree` | Routable to nodes that advertise the matching pack |
 | Local-model, exclusive, host-bound or classified above `internal` | none | Always local |
 
-The planned `codex-worktree` pack would make a fresh worktree on the node from
-the row's repository at its base commit. It would run codex with the
-worktree-write sandbox and no network except the provider, and return only a
-bundle reference fenced by the claim token. Publishing would stay with the
-primary's publisher. Until that pack is reviewed and a node advertises
-`pack:codex-worktree`, `NODE_BRIDGE_WORKTREE_PACK_ENABLED` stays false and
-code-writing rows stay local.
+Worktree packs receive a `node-bridge-task-ref/v1` task with the job ID,
+SHA-256 digest, and byte length of the prompt. The runner uses its staged
+copy of the prompt and can verify it against the reference. The bridge
+accepts prompts up to 256 KiB from regular files in `queue/prompts`.
 
 The read-only planners resolve a queued job's market lane through the same
 `remoteLaneCap` map: `phm nodes plan`, `phm nodes offload` and the fleet
@@ -1194,11 +1193,9 @@ lane that only runs on this host or on an API key (`codex-local`, `omlx`,
 `claude-api`, `devin`, …) never counts a remote node — this computer alone can
 take it when it advertises a serving cap. `phm nodes plan` and
 `phm nodes offload` also mirror the bridge's row refusals the queue view can
-see: a host-bound row (`RQ-FIX-MAIN-`, `RQ-REL-`, `RQ-DESK-`, `RQ-BATCH-`) and
-every code-writing row while `NODE_BRIDGE_WORKTREE_PACK_ENABLED` is false are
-planned only for this computer, and a read-only row counts a remote computer
-only when it advertises the row's `pack:<cap>-file` cap — a lane computer
-without the pack is named as the gap, not counted as a taker. Both planners
+see. They plan host-bound rows (`RQ-FIX-MAIN-`, `RQ-REL-`, `RQ-DESK-`,
+`RQ-BATCH-`) only for this computer. A remote computer must advertise the
+row's `pack:<cap>-file` or `pack:<cap>-worktree` cap to count as eligible. Both planners
 also leave out a ready row whose job already runs on a computer — a live
 claim in the node view, matched on the embedded `ready:<job>:<attempt>`
 router id the claim bridge assigns — because placed work is not queued

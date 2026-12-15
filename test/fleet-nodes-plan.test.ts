@@ -234,21 +234,17 @@ describe('readNodesPlan', () => {
     expect(plan.assignable).toEqual([{ job: 'm1', node: 'node-a', lane: 'omlx', why: expect.stringContaining('omlx lane') }]);
   });
 
-  it('keeps host-bound and code-writing rows off remote computers the bridge cannot pay', async () => {
-    // The claim bridge refuses RQ-FIX-MAIN-*/RQ-REL-*/RQ-DESK-*/RQ-BATCH-*
-    // rows as host_bound_job and every code-writing row as pack_inert while
-    // the worktree pack is inert — even for a node advertising the lane cap
-    // and pack:codex-file. The plan must name this computer, never the node.
+  it('keeps host-bound rows local and sends code-writing rows to a worktree-capable computer', async () => {
     const view = deps(() => tailnet([peer('node-b', true)]),
-      registry([node('node-a'), node('node-b', { caps: ['codex', 'pack:codex-file'] })]));
+      registry([node('node-a'), node('node-b', { caps: ['codex', 'pack:codex-worktree'] })]));
     const plan = await readNodesPlan({ view, readQueue: async () => queueOf([
       job('RQ-FIX-MAIN-1', 'codex-personal', 1), job('RQ-PHX-WRITE-1', 'codex-personal', 2)]) });
     expect(plan.assignable.map(a => [a.job, a.node])).toEqual([
-      ['RQ-FIX-MAIN-1', 'node-a'], ['RQ-PHX-WRITE-1', 'node-a']]);
+      ['RQ-FIX-MAIN-1', 'node-a'], ['RQ-PHX-WRITE-1', 'node-b']]);
     expect(plan.unassigned).toBe(0);
   });
 
-  it('names this computer as the only taker when a bound row finds it full', async () => {
+  it('keeps a code-writing row waiting when local slots are full and the remote lacks its pack', async () => {
     const view = deps(() => tailnet([peer('node-b', true)]),
       registry([node('node-a', { slots: 1 }), node('node-b', { caps: ['codex', 'pack:codex-file'] })]));
     const plan = await readNodesPlan({ view, readQueue: async () => queueOf([
@@ -256,7 +252,7 @@ describe('readNodesPlan', () => {
     expect(plan.assignable.map(a => a.job)).toEqual(['RQ-FIX-MAIN-1']);
     expect(plan.unassigned).toBe(1);
     expect(plan.unassigned_reasons).toEqual([{ lane: 'codex-personal', jobs: 1,
-      why: 'the codex-personal lane cannot run code-writing jobs on another computer — the codex-worktree pack is not shipped yet; no free slots left in this plan' }]);
+      why: 'computers that can run codex-personal: no free slots left in this plan' }]);
   });
 
   it('assigns a host-bound row only here even when this computer lacks the lane', async () => {
@@ -269,8 +265,7 @@ describe('readNodesPlan', () => {
   });
 
   it('counts a read-only row against computers advertising its pack, not just the lane', async () => {
-    // RQ-REVIEW-* rows are the only ready rows the bridge can send remote,
-    // and only to a node advertising pack:<cap>-file: node-b serves codex but
+    // RQ-REVIEW-* rows require pack:<cap>-file: node-b serves codex but
     // lacks the pack, node-c has both, so both jobs land on node-c.
     const view = deps(() => tailnet([peer('node-b', true), peer('node-c', true)]),
       registry([node('node-a', { caps: ['claude'] }),
@@ -293,10 +288,8 @@ describe('readNodesPlan', () => {
   });
 
   it('splits one lane\'s waiting jobs by the reason none fit', async () => {
-    // codex-personal rows starve three ways at once: host-bound rows only
-    // this computer can ever run, code-writing rows the inert worktree pack
-    // fences, and a read-only row no computer advertises pack:codex-file
-    // for. Lane-only grouping would count all five under whichever reason
+    // Host-bound rows require this computer, while the other rows require
+    // their respective pack caps. Lane-only grouping would count all five under whichever reason
     // landed last; each (lane, reason) pair reports the jobs it explains.
     const view = deps(() => tailnet([peer('node-b', true)]),
       registry([node('node-a', { caps: ['claude'] }), node('node-b', { caps: ['codex'] })]));
@@ -308,7 +301,7 @@ describe('readNodesPlan', () => {
     expect(plan.unassigned).toBe(5);
     expect(plan.unassigned_reasons).toEqual([
       { lane: 'codex-personal', jobs: 2, why: 'this job is bound to this computer; this computer does not advertise codex' },
-      { lane: 'codex-personal', jobs: 2, why: 'the codex-personal lane cannot run code-writing jobs on another computer — the codex-worktree pack is not shipped yet; this computer does not advertise codex' },
+      { lane: 'codex-personal', jobs: 2, why: 'computers that can run codex-personal do not advertise pack:codex-worktree' },
       { lane: 'codex-personal', jobs: 1, why: 'computers that can run codex-personal do not advertise pack:codex-file' },
     ]);
   });

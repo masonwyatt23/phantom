@@ -30,8 +30,7 @@ const healthy = (): NodeProbeReply => ({ lanes: { claude: ok, codex: ok, devin: 
 const probeAll: NodeProbe = async () => healthy();
 const probeSelfOnly: NodeProbe = async (_n, isSelf) => (isSelf ? healthy() : null);
 const job = (id: string, lane: string, position: number): QueueOrderJob => ({ position, id, repo: 'phantom', lane, tier: 'work', ageSeconds: 5, family: null, supersededBy: null, market: null });
-// Read-only ready rows are the jobs the claim bridge can actually offer a
-// node (pack:<cap>-file); anything else needs the unshipped worktree pack.
+// Read-only ready rows use the pack:<cap>-file caps in the default fixtures.
 const ro = (n: number, lane = 'claude') => job(`RQ-REVIEW-J${n}`, lane, n);
 const queueOf = (jobs: QueueOrderJob[]): QueueOrderV1 => ({ schema: 'queue.order.v1', version: 1, generatedAt: new Date(NOW).toISOString(), count: jobs.length, parked: 0, lanes: ['claude', 'codex'], jobs });
 const memory = (allowed: boolean | null) => ({ gated: true, allowed, free_pct: 75, swap_gb: 4, pressure_level: allowed === false ? 2 as const : 1 as const, reason: allowed === false ? 'memory pressure is high' : null, policy: ENGINE_ADMISSION_POLICY });
@@ -225,14 +224,14 @@ describe('nodes offload', () => {
     expect(report.reasons.some(r => r.includes('node-b: only 5 GB free'))).toBe(true);
   });
 
-  it('mirrors the claim bridge: host-bound rows and unshipped packs stay home', async () => {
+  it('mirrors the claim bridge: host-bound rows and rows missing a pack cap stay home', async () => {
     const report = await readNodesOffload(deps(busy, {
       jobs: [job('RQ-FIX-MAIN-9', 'claude', 1), job('RQ-IMPROVE-7', 'claude', 2), ro(3)],
     }), { dryRun: true });
     expect(report.moves.map(m => m.job)).toEqual(['RQ-REVIEW-J3']);
     const why = (id: string) => report.stays.find(s => s.job === id)?.why;
     expect(why('RQ-FIX-MAIN-9')).toBe('this job is bound to this computer; waiting here');
-    expect(why('RQ-IMPROVE-7')).toBe('the claude lane cannot run code-writing jobs on another computer — the claude-worktree pack is not shipped yet; waiting here');
+    expect(why('RQ-IMPROVE-7')).toBe('no ready computer advertises pack:claude-worktree; waiting here');
   });
 
   it('a lane-ready computer without the pack cap is named, not chosen', async () => {

@@ -28,7 +28,7 @@ const sha = (text: string) => createHash('sha256').update(text).digest('hex');
 const task = (text = TEXT): EmbeddedNodeTask => ({ text, sha256: sha(text) });
 const READ = ['codex', 'pack:codex-file'];
 
-function fixture(prompt: string | Buffer | null, opts: { link?: 'file' | 'outside' } = {}) {
+function fixture(prompt: string | Buffer | null, opts: { link?: 'file' | 'outside'; worktree?: boolean } = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'node-task-615s-')));
   roots.push(root);
   const host: NodeBridgeHost = { runsRoot: join(root, 'runs'), wtRoot: join(root, 'wt') };
@@ -37,7 +37,7 @@ function fixture(prompt: string | Buffer | null, opts: { link?: 'file' | 'outsid
   for (const file of ['dispatchd.py', 'desktop_update_interlock.py']) {
     copyFileSync(resolve('contrib/mac', file), join(host.runsRoot, 'bin', file));
   }
-  const job = 'RQ-REVIEW-TASK';
+  const job = opts.worktree ? 'RQ-PHX-RW3-TASK' : 'RQ-REVIEW-TASK';
   let path = join(prompts, `${job}.md`);
   if (opts.link) {
     const target = join(opts.link === 'outside' ? root : prompts, 'target.md');
@@ -48,7 +48,8 @@ function fixture(prompt: string | Buffer | null, opts: { link?: 'file' | 'outsid
   writeFileSync(join(host.runsRoot, 'queue', 'ready.tsv'), [job, 'phantom', 'codex-cmp', 'work', path].join('\t') + '\n');
   const now = 1_000_000;
   const nodes = new DriveNodes(new MemoryStore(), { now: () => now, nodeTtlMs: 600_000, leaderTtlMs: 600_000, claimTtlMs: 1_000 });
-  const worker = nodes.join('fake-worker', { owners: ['ashlr'], caps: READ, slots: 1 })!;
+  const caps = opts.worktree ? ['codex', 'pack:codex-worktree'] : READ;
+  const worker = nodes.join('fake-worker', { owners: ['ashlr'], caps, slots: 1 })!;
   const stranger = nodes.join('fake-stranger', { owners: ['other'], caps: READ, slots: 1 })!;
   // The pool transport, but served in-process through the real flag parser and command runner.
   const calls: string[][] = [];
@@ -98,6 +99,21 @@ describe('embedded node task transport (#6822 slice)', () => {
     const dashed = task('--task-part=still text');
     expect(runNodeFleet('enqueue', parseNodeFleetFlags('enqueue', ['--job', 'j2', '--owner', 'ashlr', '--pack', 'codex-file', ...nodeTaskArgs(dashed)]), nodes, () => 'unknown'))
       .toEqual({ jobId: 'j2', enqueued: true });
+  });
+
+  it('carries only a matching worktree reference through the pool and persisted state', async () => {
+    const f = fixture(TEXT, { worktree: true });
+    expect(await f.pass()).toMatchObject({ claimed: [f.job] });
+    const id = `ready:${f.job}:1`;
+    const pack = 'codex-worktree';
+    const text = `node-bridge-task-ref/v1\njob=${f.job}\nprompt=sha256:${sha(TEXT)}\nbytes=${Buffer.byteLength(TEXT)}\n`;
+    expect(parseState(JSON.parse(JSON.stringify(f.nodes.snapshot()))).jobs[0]).toMatchObject({ id, pack, task: task(text) });
+    expect(f.nodes.pull(f.worker)?.job.task).toEqual(task(text));
+    for (const invalid of [TEXT, text.replace(f.job, 'OTHER'), text.replace(/bytes=\d+/, 'bytes=262145')]) {
+      const args = ['--job', id, '--owner', 'ashlr', '--pack', pack, ...nodeTaskArgs(task(invalid))];
+      expect(() => runNodeFleet('enqueue', parseNodeFleetFlags('enqueue', args), f.nodes, () => 'unknown')).toThrow('Invalid embedded node task');
+      expect(() => f.nodes.enqueue(id, { owner: 'ashlr', pack, task: task(invalid) })).toThrow('Invalid embedded node task');
+    }
   });
 
   it('rejects malformed digests, bad text and unsupported packs without echoing the text', () => {

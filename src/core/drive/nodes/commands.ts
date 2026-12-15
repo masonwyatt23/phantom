@@ -6,7 +6,7 @@ import { isLocalModelCap } from '../../local-runtime/omlx/models.js';
 import type { NodeAuth, NodeCapacitySample, NodesState } from './state.js';
 import { isNodeCapacity, isHostStats, validCap, validId, validJobId, validSecretName } from './state.js';
 import { actionableClaim, fencedJobsForNode, nodeCanAcceptWork, nodeCapacityView, openJobsForNode, type RouteAssignment } from './router.js';
-import { NODE_TASK_LIMIT, NODE_TASK_PART_LIMIT, validNodeTask, type EmbeddedNodeTask } from './task.js';
+import { NODE_TASK_LIMIT, NODE_TASK_PART_LIMIT, validNodeTask, validNodeTaskForJob, type EmbeddedNodeTask } from './task.js';
 
 export class UsageError extends Error {
   constructor(readonly code: string, message: string, readonly fix: string, readonly exit = 2) { super(message); }
@@ -891,8 +891,8 @@ export function runNodeFleet(verb: string, flags: Map<string, string>, nodes: Dr
           throw new UsageError('bad-task', 'Invalid embedded node task: the text must be non-empty UTF-8 of at most 16 KiB and carry no secret-shaped strings.',
             'Pass plain task text within those limits. Run: phm node --help');
         }
-        if (pack !== 'codex-file') {
-          throw new UsageError('bad-pack', 'Invalid embedded node task: an embedded task requires --pack codex-file.',
+        if (!validNodeTaskForJob(task, pack, jobId)) {
+          throw new UsageError('bad-pack', 'Invalid embedded node task: an embedded task requires --pack codex-file or a matching ready bridge reference for a worktree pack.',
             'Add --pack codex-file, or drop the embedded task (--task-part/--task-sha256 or --task-file). Run: phm node --help');
         }
       }

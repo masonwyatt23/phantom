@@ -3,6 +3,7 @@ import { scrubSecrets } from '../../util/scrub.js';
 
 export interface EmbeddedNodeTask { text: string; sha256: string }
 export const NODE_TASK_LIMIT = 16 * 1024;
+export const NODE_TASK_REF_MAX = 256 * 1024;
 /** Per-`--task-part` argv ceiling; the joined text stays under NODE_TASK_LIMIT. */
 export const NODE_TASK_PART_LIMIT = 4000;
 
@@ -13,6 +14,17 @@ export function validNodeTask(value: unknown): value is EmbeddedNodeTask {
     !!task.text.trim() && Buffer.byteLength(task.text) <= NODE_TASK_LIMIT &&
     Buffer.from(task.text, 'utf8').toString('utf8') === task.text && scrubSecrets(task.text) === task.text &&
     typeof task.sha256 === 'string' && createHash('sha256').update(task.text).digest('hex') === task.sha256;
+}
+
+/** Worktree packs may carry a prompt reference bound to the bridged job ID. */
+export function validNodeTaskForJob(value: unknown, pack: unknown, jobId: unknown): boolean {
+  if (!validNodeTask(value)) return false;
+  if (pack === 'codex-file') return true;
+  if (typeof pack !== 'string' || !pack.endsWith('-worktree') || typeof jobId !== 'string') return false;
+  const id = /^ready:([^:]+):([0-9]{1,16})$/.exec(jobId);
+  const ref = /^node-bridge-task-ref\/v1\njob=([A-Za-z0-9][A-Za-z0-9._-]{0,127})\nprompt=sha256:[0-9a-f]{64}\nbytes=(0|[1-9][0-9]{0,5})\n$/.exec(value.text);
+  return id !== null && ref !== null && ref[1] === id[1] && Number.isSafeInteger(Number(id[2])) &&
+    Number(ref[2]) <= NODE_TASK_REF_MAX;
 }
 
 /** The `--task-sha256` flag value for task text under the embedded-task rules —
