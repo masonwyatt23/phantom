@@ -234,6 +234,28 @@ function fullPullPages(autoMerge = true) {
   return map;
 }
 
+test('a branch requiring only Secret-shape scan completes without scanning PRs', async () => {
+  const rulesPath = `repos/${REPO}/rules/branches/master?per_page=100`;
+  const branchPath = `repos/${REPO}/branches/master`;
+  const { gh, calls } = route(apiMap({
+    [`GET ${rulesPath}`]: [{
+      type: 'required_status_checks',
+      parameters: { required_status_checks: [{ context: 'Secret-shape scan', integration_id: 15368 }] },
+    }],
+    [`GET ${branchPath}`]: {
+      commit: { sha: master },
+      protection: { required_status_checks: { enforcement_level: 'non_admins', contexts: ['Secret-shape scan'] } },
+    },
+  }));
+  const dir = mkdtempSync(join(tmpdir(), 'recover-'));
+  const logs = [];
+  try {
+    assert.equal(await main({ allowLocal: true, repo: REPO, gh, statePath: join(dir, 'state.json'), now: NOW, log: (line) => logs.push(line) }), 0);
+    assert.deepEqual(logs, ['recover skip reason=no-recoverable-required-check']);
+    assert.deepEqual(calls.map(({ args }) => args), [rulesPath, branchPath].map((path) => ['api', '--method', 'GET', path]));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('full PR pages keep a bounded recovery sample instead of aborting', async () => {
   const { gh, calls } = route(fullPullPages());
   const loaded = await loadSnapshot(gh, REPO);
@@ -340,11 +362,15 @@ test('the job refuses to run outside Actions or another repository', async () =>
 });
 
 test('an unreadable ruleset performs no recovery', async () => {
-  const { gh, calls } = route({});
+  const map = apiMap();
+  delete map[`GET repos/${REPO}/rules/branches/master?per_page=100`];
+  const { gh, calls } = route(map);
   const dir = mkdtempSync(join(tmpdir(), 'recover-'));
+  const logs = [];
   try {
-    const code = await main({ allowLocal: true, repo: REPO, gh, statePath: join(dir, 'state.json'), now: NOW, log() {} });
+    const code = await main({ allowLocal: true, repo: REPO, gh, statePath: join(dir, 'state.json'), now: NOW, log: (line) => logs.push(line) });
     assert.equal(code, 1);
+    assert.deepEqual(logs, ['recover abort reason=rules-unreadable']);
     assert.equal(calls.some((call) => call.args.includes('PUT') || call.args.includes('POST')), false);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

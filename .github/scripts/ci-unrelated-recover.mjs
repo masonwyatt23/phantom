@@ -222,6 +222,11 @@ export async function loadSnapshot(gh, repo) {
   const masterSha = branch.body.commit?.sha;
   if (typeof masterSha !== 'string' || !SHA.test(masterSha)) return { ok: false, reason: 'master-sha' };
   const required = requiredChecks(rules.status === 404 ? [] : rules.body, branch.body);
+  const watched = required.filter((name) => recoverable.has(name));
+  if (!watched.length) {
+    if (!rules.ok) return { ok: false, reason: 'rules-unreadable' };
+    return { ok: true, skip: 'no-recoverable-required-check' };
+  }
   const pulls = [];
   let capped = false;
   for (let page = 1; page <= PAGE_CAP; page += 1) {
@@ -236,8 +241,6 @@ export async function loadSnapshot(gh, repo) {
     // Keep this pass bounded even when the repository has a large backlog.
     if (page === PAGE_CAP) capped = true;
   }
-  const watched = required.filter((name) => recoverable.has(name));
-  if (!watched.length) return { ok: true, snapshot: { required, masterSha, pulls: [], checks: {}, jobs: {} }, capped: false };
   const masterChecks = await checkPages(gh, repo, masterSha);
   if (!masterChecks.ok || !masterChecks.complete) return { ok: false, reason: 'master-checks-unreadable' };
   const checks = { [masterSha]: masterChecks.checks };
@@ -314,6 +317,7 @@ export async function main(options = {}) {
   catch { log('recover abort reason=state-unwritable'); return 1; }
   const loaded = await loadSnapshot(gh, repo);
   if (!loaded.ok) { log(`recover abort reason=${loaded.reason}`); return 1; }
+  if (loaded.skip) { log(`recover skip reason=${loaded.skip}`); return 0; }
   if (loaded.capped) log(`recover note scan-capped kept=${loaded.snapshot.pulls.length}`);
   const plan = planRecovery({ ...loaded.snapshot, state, now, budget: MAX_MUTATIONS });
   for (const line of plan.logs) log(line);
