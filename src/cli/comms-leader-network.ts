@@ -66,6 +66,17 @@ export async function runCommsLeaderNetworkCli(
     console.log(usage);
     return 0;
   }
+  // --json can sit after the flag that fails, so the usage refusal reads it
+  // off raw argv, like the sibling comms read verbs: a --json consumer gets
+  // the standard command envelope on stdout while stderr keeps the usage.
+  const refuse = (): number => {
+    if (args.includes('--json')) {
+      console.log(JSON.stringify({ schemaVersion: 1, command: 'leader-network', readOnly: true,
+        error: { code: 'usage', message: usage, fix: 'Run: phm comms leader-network --help' } }));
+    }
+    console.error(usage);
+    return 2;
+  };
   const wire: Record<string, unknown> = {};
   let json = false;
   let frame: BusCli | undefined;
@@ -79,7 +90,7 @@ export async function runCommsLeaderNetworkCli(
       // usage error, never a guessed cli.
       if (value === undefined || value.startsWith('--') ||
         !(BUS_CLIS as readonly string[]).includes(value)) {
-        console.error(usage); return 2;
+        return refuse();
       }
       frame = value as BusCli;
       i++;
@@ -87,17 +98,16 @@ export async function runCommsLeaderNetworkCli(
     }
     if (VALUE_FLAGS.has(arg)) {
       const value = args[i + 1];
-      if (value === undefined || value.startsWith('--')) { console.error(usage); return 2; }
+      if (value === undefined || value.startsWith('--')) { return refuse(); }
       const key = arg.slice(2);
       wire[key] = key === 'limit' ? Number(value) : value;
       i++;
       continue;
     }
-    console.error(usage);
-    return 2;
+    return refuse();
   }
   const parsed = parseCommsLeaderNetworkArgs(wire);
-  if (parsed === null) { console.error(usage); return 2; }
+  if (parsed === null) { return refuse(); }
   const result = (deps.read ?? readCommsLeaderNetwork)(parsed);
   if (result.sourceState === 'unavailable') {
     console.error(json ? JSON.stringify({ error: 'leader-network-unavailable' }) : 'Leader network state is unavailable.');
