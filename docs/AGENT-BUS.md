@@ -3229,6 +3229,15 @@ pending event's `pendingSince` instant and the feed's
 never event text, job ids or envelope ids. Fleet-wide bus-health context
 like `sendGate`, not pending work: every filter leaves the section
 whole.
+
+`inboundMirror` reports the same fleet-wide counts as `phm agents bus status`.
+`ownerThread` counts pending mirrors and the subset with a live message.
+`channelReceipts` counts pending mirrors and the subset with an envelope digest
+inside the dedupe window, evaluated at the digest's read time. Both use the
+digest's runs root and report their read state independently. Missing ledgers
+yield zero counts and unreadable ledgers yield null counts. Work filters leave
+these counts whole.
+
 The `seats` section is the digest's window into bot-seat handoff work —
 the same `planSeatHandoffs` read `phm bots handoffs` and `phm comms
 inbox --source seats` serve, so the digest, that verb and the unified
@@ -5076,10 +5085,8 @@ same projections the unified inbox's `owner-mirror` and `channel-mirror`
 sources itemize so this probe and those surfaces can never disagree about
 which inbound traffic the bus never saw. An accepted owner-thread message
 or channel-receiver envelope whose bus mirror post never confirmed stays
-invisible to every bus-only read (`work mine`, the feed, the
-conversations) until a later write retries the post; until now no bus
-health surface counted that debt outside the unified inbox's itemized
-page, and channel-receiver mirror debt had no count surface at all. Both
+absent from the bus inbox, feed, and conversations until the mirror lands.
+`work mine` reports the same counts beside the pending work digest. Both
 ledgers resolve the same runs root the wake, session-handoff and
 `busMirror` probes use (`options.runsRoot`, else `ASHLR_RUNS_DIR` or
 `~/.ashlr-runs`), each keeps its own try so one unreadable store degrades

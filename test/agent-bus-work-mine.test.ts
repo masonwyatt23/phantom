@@ -28,6 +28,8 @@ import { SharedStore } from '../src/core/fleet/shared-store.js';
 import type { AshlrConfig } from '../src/core/types.js';
 import type { BusEnvelope, BusPriority } from '../src/core/fleet/bus-envelope.js';
 import { mutateBusWorkClaim } from '../src/core/fleet/bus-work-claims.js';
+import { readUnifiedBusStatus } from '../src/core/agents/bus-status.js';
+import { CHANNEL_DEDUPE_WINDOW_MS } from '../src/core/fleet/channel-envelope.js';
 import { runAgentsBusUnified } from '../src/cli/agents-bus-unified.js';
 
 const dirs: string[] = [];
@@ -7430,6 +7432,107 @@ describe('busMirror section', () => {
       mirrorOf(options, { key: 'queue:J' }),
     ]) {
       expect(filtered).toEqual(all);
+    }
+  });
+});
+
+describe('inboundMirror section', () => {
+  const hex = (digit: string) => digit.repeat(64);
+  const pendingReceipt = { channel: 'slack', pending: true, envelopeDigest: hex('d') };
+  const ownerThread = {
+    v: 1, threadId: 'owner', messages: [], deliveries: {}, pendingMirror: ['rotated-msg-0001'],
+  };
+
+  function writeLedger(runsRoot: string, file: string, contents: unknown) {
+    const path = join(runsRoot, file);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, typeof contents === 'string' ? contents : JSON.stringify(contents), { mode: 0o600 });
+  }
+
+  function readDigest(options: BusWorkMineOptions) {
+    const result = readBusWorkMine('atlas', options);
+    if (result.status !== 'ok') throw new Error(`unexpected digest status: ${result.status}`);
+    return result;
+  }
+
+  it('reports the same counts as bus status and uses the digest clock for retryability', () => {
+    const options = setup(CHANNEL_DEDUPE_WINDOW_MS + 1_000);
+    register(options, 'atlas');
+    writeLedger(options.runsRoot, 'leader/owner-thread.json', {
+      ...ownerThread,
+      messages: [{
+        seq: 1, id: 'm1', idempotencyKey: 'live-msg-0001', channel: 'desktop',
+        senderId: 'local-owner', direction: 'inbound', at: '2026-11-07T00:00:00.000Z', text: 'fixture message',
+      }],
+      pendingMirror: [...ownerThread.pendingMirror, 'live-msg-0001'],
+    });
+    writeLedger(options.runsRoot, 'channel-receipts/receipts.json', [
+      [hex('a'), 1_001, hex('1'), pendingReceipt],
+      [hex('b'), 1_000, hex('2'), pendingReceipt],
+      [hex('c'), 1_002, hex('3'), { channel: 'imessage', pending: true }],
+      [hex('e'), 1_003, hex('4'), { ...pendingReceipt, pending: false }],
+      [hex('f'), 1_004, hex('5')],
+    ]);
+    const result = readDigest(options);
+    expect(result.inboundMirror).toEqual({
+      ownerThread: { source: 'ok', pending: 2, live: 1 },
+      channelReceipts: { source: 'ok', pending: 3, retryable: 1 },
+    });
+    expect(result.inboundMirror).toEqual(readUnifiedBusStatus(options).inboundMirror);
+    expect(formatBusWorkMine(result)).toContain(
+      'inboundMirror ownerThread=ok pending=2 live=1 channelReceipts=ok pending=3 retryable=1',
+    );
+  });
+
+  it('reports zero counts for missing ledgers', () => {
+    const options = setup();
+    register(options, 'atlas');
+    const result = readDigest(options);
+    expect(result.inboundMirror).toEqual({
+      ownerThread: { source: 'ok', pending: 0, live: 0 },
+      channelReceipts: { source: 'missing', pending: 0, retryable: 0 },
+    });
+    expect(formatBusWorkMine(result)).toContain(
+      'inboundMirror ownerThread=ok pending=0 live=0 channelReceipts=missing pending=0 retryable=0',
+    );
+  });
+
+  it('keeps the readable ledger visible when the other ledger is malformed', () => {
+    const options = setup();
+    register(options, 'atlas');
+    writeLedger(options.runsRoot, 'leader/owner-thread.json', 'not json');
+    writeLedger(options.runsRoot, 'channel-receipts/receipts.json', [[hex('a'), 500, hex('1'), pendingReceipt]]);
+    expect(readDigest(options).inboundMirror).toEqual({
+      ownerThread: { source: 'unavailable', pending: null, live: null },
+      channelReceipts: { source: 'ok', pending: 1, retryable: 1 },
+    });
+
+    writeLedger(options.runsRoot, 'leader/owner-thread.json', ownerThread);
+    writeLedger(options.runsRoot, 'channel-receipts/receipts.json', 'not json');
+    const result = readDigest(options);
+    expect(result.inboundMirror).toEqual({
+      ownerThread: { source: 'ok', pending: 1, live: 0 },
+      channelReceipts: { source: 'unavailable', pending: null, retryable: null },
+    });
+    expect(formatBusWorkMine(result)).toContain(
+      'inboundMirror ownerThread=ok pending=1 live=0 channelReceipts=unavailable pending=unknown retryable=unknown',
+    );
+  });
+
+  it('keeps fleet-wide mirror counts under every work filter', () => {
+    const options = setup();
+    register(options, 'atlas');
+    writeLedger(options.runsRoot, 'channel-receipts/receipts.json', [[hex('a'), 500, hex('1'), pendingReceipt]]);
+    const { inboundMirror } = readDigest(options);
+    const filters: BusWorkMineOptions[] = [
+      { job: 'RQ-X' }, { contains: 'nothing' }, { since: 1 }, { before: 9_999_999_999_999 },
+      { priority: 'P0' }, { channel: 'eng' }, { topic: 'general' }, { from: 'nova' },
+      { excludeFrom: 'nova' }, { with: 'nova' }, { id: 'env-1' }, { inReplyTo: 'env-1' },
+      { bodyKind: 'work' }, { result: 'complete' }, { thread: 'eng' }, { key: 'queue:J' },
+      { repo: 'a/b' }, { status: 'running' }, { provider: 'claude' }, { tier: 'mid' }, { diverged: true },
+    ];
+    for (const filter of filters) {
+      expect(readDigest({ ...options, ...filter }).inboundMirror).toEqual(inboundMirror);
     }
   });
 });

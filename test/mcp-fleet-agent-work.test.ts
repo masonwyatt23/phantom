@@ -62,6 +62,10 @@ const digest = (
   orgOutbox: { status: 'ok', source: 'missing', matched: 0, events: [], truncated: false },
   busMirror: { state: 'missing', pending: 0, stale: 0, cursor: null,
     pendingSince: null, omitted: null, windowed: null },
+  inboundMirror: {
+    ownerThread: { source: 'ok', pending: 0, live: 0 },
+    channelReceipts: { source: 'missing', pending: 0, retryable: 0 },
+  },
   seats: { status: 'ok', matched: 0, seats: [], truncated: false },
   ...over,
 });
@@ -381,6 +385,7 @@ describe('fleet_agent_work MCP tool', () => {
       readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false,
     });
     expect(tool?.description).toContain('no caller root, path or cwd is accepted');
+    expect(tool?.description).toContain('fleet-wide inboundMirror counts');
     expect(tool?.inputSchema).toMatchObject({ type: 'object', additionalProperties: false, required: ['agent'] });
     expect(tool?.inputSchema.properties?.['job'])
       .toMatchObject({ type: 'string', pattern: '^[\\x21-\\x7e]{1,128}$' });
@@ -449,7 +454,14 @@ describe('fleet_agent_work MCP tool', () => {
   });
 
   it('passes validated arguments to the injected reader and returns its projection', async () => {
-    const payload = digest({ job: 'RQ-9', contains: 'parser fix' });
+    const payload = digest({
+      job: 'RQ-9',
+      contains: 'parser fix',
+      inboundMirror: {
+        ownerThread: { source: 'unavailable', pending: null, live: null },
+        channelReceipts: { source: 'ok', pending: 2, retryable: 1 },
+      },
+    });
     const agentWork = vi.fn(async () => payload);
     const client = await connect({ status: async () => ({}), loop: async () => ({}), agentWork });
     const { parsed } = await callWork(client, { agent: 'planner', job: 'RQ-9', contains: 'Parser Fix', since: '1800000000000', before: '1900000000000', priority: 'P2', channel: 'eng', topic: 'general', from: 'ghost', excludeFrom: 'agent:bots', with: 'agent:peer', id: 'env-1', inReplyTo: 'env-0', bodyKind: 'work.result', result: 'failed', thread: 'eng-slice' });

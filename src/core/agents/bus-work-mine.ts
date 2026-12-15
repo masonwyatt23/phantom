@@ -94,6 +94,7 @@ import { BUS_PROTOCOL_KEY, BUS_PRIORITIES, isClaimableWork,
   type BusPriority } from '../fleet/bus-envelope.js';
 import { inspectBusWorkClaims, type BusWorkClaimView } from '../fleet/bus-work-claims.js';
 import { probeBusMirrorLagSync, type BusMirrorLagProbe } from '../fleet/bus-mirror-dispatch.js';
+import { formatInboundMirror, probeInboundMirror, type UnifiedBusStatus } from './bus-status.js';
 import { readClaimStoreDrift, type ClaimDriftRow, type ClaimDriftSource, type ClaimDriftState,
   type ClaimStoreDrift } from '../fleet/claim-store-drift.js';
 import { busReplyCitations, handoffAnswerScope, isWorkerHandoffBody, workerHandoffAnswered, type BusReplyCitation } from '../fleet/handoff-body.js';
@@ -2551,6 +2552,8 @@ export type BusWorkMineResult =
        * `readBusMirrorLagSync` probe is synchronous; every filter leaves
        * it whole. */
       busMirror: BusWorkMineBusMirror;
+      /** Fleet-wide counts of inbound bus mirrors still owed, independent of work filters. */
+      inboundMirror: UnifiedBusStatus['inboundMirror'];
       /** Seat handoff digest — present only on the async
        * `readBusWorkMineWithSeats` read the CLI serves; the synchronous
        * `readBusWorkMine` leaves it absent rather than reporting a section
@@ -4895,6 +4898,7 @@ export function readBusWorkMine(agent: string, options: BusWorkMineOptions = {})
   // work, so every filter leaves it whole, the same rule `sendGate` and
   // `channels` follow.
   const busMirror = busMirrorSection(options, nowMs);
+  const inboundMirror = probeInboundMirror(options.runsRoot, () => nowMs);
 
   return { status: 'ok', agent: who, asOf,
     ...(options.job === undefined ? {} : { job: options.job }),
@@ -4923,7 +4927,7 @@ export function readBusWorkMine(agent: string, options: BusWorkMineOptions = {})
     ...(options.diverged === true ? { diverged: true as const } : {}),
     claims, claimDrift, jobs, announced, statuses, next, handoffs, deadLetters, contextReplies,
     threads, awaiting, blocked, wakes, inbox, mailbox, board,
-    workBoard, sessions, subagents, coordination, channels, sendGate, orgOutbox, busMirror };
+    workBoard, sessions, subagents, coordination, channels, sendGate, orgOutbox, busMirror, inboundMirror };
 }
 
 /**
@@ -6073,6 +6077,7 @@ export function formatBusWorkMine(result: BusWorkMineResult): string[] {
     `${busMirror.pendingSince === null ? '' : ` since=${busMirror.pendingSince}`}` +
     `${busMirror.omitted === null ? '' : ` omitted=${busMirror.omitted}`}` +
     `${busMirror.windowed === null ? '' : ` windowed=${busMirror.windowed}`}`);
+  lines.push(formatInboundMirror(result.inboundMirror));
 
   const seats = result.seats;
   if (seats !== undefined) {
