@@ -136,31 +136,56 @@ export async function routeSeats(args: string[], out: (text: string) => void = c
   return 0;
 }
 
-const ROUTE_USAGE = 'Usage: phm route explain [--json] | phm route seats [--root <directory>] --json | phm route decide --input <file|-> [--root <directory>] --json | phm route failover --input <file|-> --failed-lane <lane> --failure <quota|5xx|timeout|near_reset> [--attempted a,b] [--root <directory>] [--record] --json | phm route fit --input <file|-> [--worktree <directory>] --json | phm route shadow eval --input <file|-> [--policy <name>] [--root <directory>] [--record] --json | phm route shadow report [--policy <name>] [--root <directory>] --json';
+const ROUTE_USAGE = 'Usage: phm route explain [--root <directory>] [--json] | phm route seats [--root <directory>] --json | phm route decide --input <file|-> [--root <directory>] --json | phm route failover --input <file|-> --failed-lane <lane> --failure <quota|5xx|timeout|near_reset> [--attempted a,b] [--root <directory>] [--record] --json | phm route fit --input <file|-> [--worktree <directory>] --json | phm route shadow eval --input <file|-> [--policy <name>] [--root <directory>] [--record] --json | phm route shadow report [--policy <name>] [--root <directory>] --json';
+
+/** Usage failure for a route verb. A --json consumer never parses the prose
+ * usage dump for the verdict, so it answers the same typed envelope the
+ * fleet/node verbs print on a usage failure. No readOnly marker: which
+ * subcommand was meant is unprovable, the same rule fleet's unknown-
+ * subcommand error follows. */
+function routeUsageFailure(args: string[], usage: string): number {
+  if (args.includes('--json')) {
+    console.log(JSON.stringify({ schemaVersion: 1, command: 'route',
+      error: { code: 'usage', message: ROUTE_USAGE, fix: 'Run: phm route --help' } }));
+  } else {
+    console.error(usage);
+  }
+  return 2;
+}
+
+const EXPLAIN_USAGE = 'Usage: phm route explain [--root <directory>] [--json]';
+
+/** Trailing-hour hysteresis read of a runs dir. --root names another runs
+ * dir, as the sibling verbs do, so a second install or an exported snapshot
+ * can be read without mutating ASHLR_RUNS_DIR for the whole shell. */
+async function routeExplain(args: string[]): Promise<number> {
+  let root: string | undefined;
+  // Same seen-set rule the sibling parsers keep: a repeated or unknown flag
+  // is a usage error, never a silent last-wins.
+  const seen = new Set<string>();
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!;
+    if (seen.has(arg) || (arg !== '--root' && arg !== '--json')) return routeUsageFailure(args, EXPLAIN_USAGE);
+    seen.add(arg);
+    if (arg === '--json') continue;
+    const value = args[++i];
+    if (!value || value.startsWith('--')) return routeUsageFailure(args, EXPLAIN_USAGE);
+    root = value;
+  }
+  const report = await explainRoutes(defaultRunsDir(root));
+  console.log(args.includes('--json') ? JSON.stringify(report) : JSON.stringify(report, null, 2));
+  return 0;
+}
 
 export async function cmdRoute(args: string[]): Promise<number> {
   if (args.includes('--help') || args.includes('-h')) { console.log(ROUTE_USAGE); return 0; }
+  if (args[0] === 'explain') return routeExplain(args.slice(1));
   if (args[0] === 'seats') return routeSeats(args.slice(1));
   if (args[0] === 'failover') return routeFailover(args.slice(1));
   if (args[0] === 'decide') return routeDecide(args.slice(1));
   if (args[0] === 'fit') return routeFit(args.slice(1));
   if (args[0] === 'shadow') return routeShadow(args.slice(1));
-  if (args[0] !== 'explain' || args.slice(1).some(a => a !== '--json') || args.length > 2) {
-    // A --json consumer never parses the prose usage dump for the verdict, so
-    // an unresolved verb answers the same typed envelope the fleet/node verbs
-    // print on a usage failure. No readOnly marker: which subcommand was meant
-    // is unprovable, the same rule fleet's unknown-subcommand error follows.
-    if (args.includes('--json')) {
-      console.log(JSON.stringify({ schemaVersion: 1, command: 'route',
-        error: { code: 'usage', message: ROUTE_USAGE, fix: 'Run: phm route --help' } }));
-    } else {
-      console.error(ROUTE_USAGE);
-    }
-    return 2;
-  }
-  const report = await explainRoutes();
-  console.log(args.includes('--json') ? JSON.stringify(report) : JSON.stringify(report, null, 2));
-  return 0;
+  return routeUsageFailure(args, ROUTE_USAGE);
 }
 
 const SHADOW_USAGE = 'Usage: phm route shadow eval --input <file|-> [--policy <name>] [--root <directory>] [--record] --json | phm route shadow report [--policy <name>] [--root <directory>] --json';
