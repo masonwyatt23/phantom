@@ -788,9 +788,8 @@ export interface UnifiedBusStatus {
    * `pendingMirrors`) and channel-receiver receipts whose `mirror.pending`
    * bus interjection still owes a post (`readChannelReceipts` — the same
    * read the unified inbox's `channel-mirror` source itemizes). Until the
-   * mirror lands, the inbound traffic is invisible to every bus-only read
-   * — `work mine`, the feed, conversations — even though the owning store
-   * recorded it fine, so the health probe names the debt directly under
+   * mirror lands, the message itself is absent from the bus inbox, feed,
+   * and conversations. Both bus status and work mine report that debt under
    * the same runs root the wake, session-handoff and `busMirror` probes
    * resolve (`options.runsRoot`, else `ASHLR_RUNS_DIR` or
    * `~/.ashlr-runs`). Each ledger keeps its own read verdict so one
@@ -1372,6 +1371,49 @@ function probeTrailStore(dir: string | undefined, nowMs: number): UnifiedBusStat
     unreadable: result.unreadable, truncated: result.truncated };
 }
 
+/** Counts the owner-thread and receiver receipts still owed a bus mirror.
+ * Each ledger keeps its own verdict so a failed read leaves the other visible. */
+export function probeInboundMirror(
+  runsRoot: string | undefined,
+  now: () => number,
+): UnifiedBusStatus['inboundMirror'] {
+  const inboundRunsDir = runsRoot ?? process.env['ASHLR_RUNS_DIR'] ?? join(homedir(), '.ashlr-runs');
+  let ownerThreadMirror: UnifiedBusStatus['inboundMirror']['ownerThread'];
+  try {
+    const read = readOwnerMirrorPending({ runsDir: inboundRunsDir });
+    ownerThreadMirror = read.status === 'ok'
+      ? { source: 'ok', pending: read.entries.length,
+          live: read.entries.filter(entry => entry.message !== null).length }
+      : { source: 'unavailable', pending: null, live: null };
+  } catch {
+    ownerThreadMirror = { source: 'unavailable', pending: null, live: null };
+  }
+  let channelMirror: UnifiedBusStatus['inboundMirror']['channelReceipts'];
+  try {
+    const read = readChannelReceipts(inboundRunsDir);
+    if (read.status === 'ok') {
+      const nowMs = now();
+      const pending = read.receipts.filter(entry => entry.receipt.mirror?.pending === true);
+      channelMirror = { source: 'ok', pending: pending.length,
+        retryable: pending.filter(entry => entry.receipt.mirror?.envelopeDigest !== undefined &&
+          nowMs - entry.receipt.at < CHANNEL_DEDUPE_WINDOW_MS).length };
+    } else {
+      channelMirror = { source: read.status, pending: read.status === 'missing' ? 0 : null,
+        retryable: read.status === 'missing' ? 0 : null };
+    }
+  } catch {
+    channelMirror = { source: 'unavailable', pending: null, retryable: null };
+  }
+  return { ownerThread: ownerThreadMirror, channelReceipts: channelMirror };
+}
+
+export function formatInboundMirror({ ownerThread, channelReceipts }: UnifiedBusStatus['inboundMirror']): string {
+  return `inboundMirror ownerThread=${ownerThread.source} ` +
+    `pending=${ownerThread.pending ?? 'unknown'} live=${ownerThread.live ?? 'unknown'} ` +
+    `channelReceipts=${channelReceipts.source} ` +
+    `pending=${channelReceipts.pending ?? 'unknown'} retryable=${channelReceipts.retryable ?? 'unknown'}`;
+}
+
 /** Compose the dependency reads. Each probe is isolated: one failing
  * store degrades only its own section. */
 export function readUnifiedBusStatus(options: UnifiedBusStatusOptions = {}): UnifiedBusStatus {
@@ -1852,45 +1894,7 @@ export function readUnifiedBusStatus(options: UnifiedBusStatusOptions = {}): Uni
   // state only — never event text, job ids, envelope ids or bodies.
   const busMirror = probeBusMirrorLagSync({ runsDir: options.runsRoot, now });
 
-  // Inbound→bus mirror debt — the accepted-message→bus-mirror ledgers
-  // `busMirror`'s dispatch direction does not cover, read through the same
-  // projections the unified inbox's `owner-mirror`/`channel-mirror`
-  // sources itemize so this probe and those surfaces can never disagree
-  // about which inbound traffic the bus never saw. Both resolve the same
-  // runs root the wake, session-handoff and `busMirror` probes use
-  // (`options.runsRoot`, else `ASHLR_RUNS_DIR` or `~/.ashlr-runs`); each
-  // keeps its own try so one unreadable store degrades only its own half,
-  // and counts only — never message text, idempotency keys, channel names
-  // or handles.
-  const inboundRunsDir = options.runsRoot ?? process.env['ASHLR_RUNS_DIR'] ?? join(homedir(), '.ashlr-runs');
-  let ownerThreadMirror: UnifiedBusStatus['inboundMirror']['ownerThread'];
-  try {
-    const read = readOwnerMirrorPending({ runsDir: inboundRunsDir });
-    ownerThreadMirror = read.status === 'ok'
-      ? { source: 'ok', pending: read.entries.length,
-          live: read.entries.filter(entry => entry.message !== null).length }
-      : { source: 'unavailable', pending: null, live: null };
-  } catch {
-    ownerThreadMirror = { source: 'unavailable', pending: null, live: null };
-  }
-  let channelMirror: UnifiedBusStatus['inboundMirror']['channelReceipts'];
-  try {
-    const read = readChannelReceipts(inboundRunsDir);
-    if (read.status === 'ok') {
-      const nowMs = now();
-      const pending = read.receipts.filter(entry => entry.receipt.mirror?.pending === true);
-      channelMirror = { source: 'ok', pending: pending.length,
-        retryable: pending.filter(entry => entry.receipt.mirror?.envelopeDigest !== undefined &&
-          nowMs - entry.receipt.at < CHANNEL_DEDUPE_WINDOW_MS).length };
-    } else {
-      channelMirror = { source: read.status, pending: read.status === 'missing' ? 0 : null,
-        retryable: read.status === 'missing' ? 0 : null };
-    }
-  } catch {
-    channelMirror = { source: 'unavailable', pending: null, retryable: null };
-  }
-  const inboundMirror: UnifiedBusStatus['inboundMirror'] =
-    { ownerThread: ownerThreadMirror, channelReceipts: channelMirror };
+  const inboundMirror = probeInboundMirror(options.runsRoot, now);
 
   // The channel adapter registry behind every channel-addressed send's
   // delivery decision — `agents bus channels list`/`test` answer it on a
@@ -2014,12 +2018,7 @@ export function formatUnifiedBusStatus(result: UnifiedBusStatus): string[] {
       `${result.busMirror.pendingSince === null ? '' : ` since=${result.busMirror.pendingSince}`}` +
       `${result.busMirror.omitted === null ? '' : ` omitted=${result.busMirror.omitted}`}` +
       `${result.busMirror.windowed === null ? '' : ` windowed=${result.busMirror.windowed}`}`,
-    `inboundMirror ownerThread=${result.inboundMirror.ownerThread.source} ` +
-      `pending=${result.inboundMirror.ownerThread.pending ?? unknown} ` +
-      `live=${result.inboundMirror.ownerThread.live ?? unknown} ` +
-      `channelReceipts=${result.inboundMirror.channelReceipts.source} ` +
-      `pending=${result.inboundMirror.channelReceipts.pending ?? unknown} ` +
-      `retryable=${result.inboundMirror.channelReceipts.retryable ?? unknown}`,
+    formatInboundMirror(result.inboundMirror),
     `channels ${result.channels.adapters === null ? 'unavailable' : result.channels.adapters.map(a =>
       `${a.id}=${a.adapterRegistered ? (a.healthy === 'unknown' ? 'unknown' : a.healthy ? 'ok' : 'down') : 'no-adapter'}`).join(' ')}`,
     // The async read always sets channelHealth and agentSessions;
