@@ -6,6 +6,7 @@ import { refreshDesktopUpdates, useDesktopUpdates } from '../../../app/desktop-u
 import { Button, StatusBadge, Switch } from '../../../components/primitives/index.js';
 import { useQuery, useRefetch, useRefresh } from '../../../data/hooks.js';
 import { workersQuery } from '../fleet/workers-card-queries.js';
+import { releaseChainTellPrefill } from '../update/release-chain-tell.js';
 import { updateImpact } from '../update/update-impact.js';
 import { updateNeedsTell, updateTellPrefill } from '../update/update-tell.js';
 import { openInterjectDialog } from '../fleet/interject-dialog-store.js';
@@ -82,7 +83,11 @@ export function UpdateStatusRow() {
     <>
     <SettingRow label="Updates" description={<>
       <span aria-live="polite">{checking ? 'Checking origin…' : status.headline} · <span title={relativeTime(lastFetchAt)?.dateTime}>{checkedAgo(lastFetchAt)}</span><br />{status.detail}{fetchFailed && !checking ? ' · fetch failed' : ''}</span>
-      {line && <><br /><span title={chain.data?.reason ?? undefined}>Release chain stopped at {line.step}: {line.reason} ({line.ageText})</span></>}
+      {line && <>
+        <br />
+        <span title={chain.data?.reason ?? undefined}>Release chain stopped at {line.step}: {line.reason} ({line.ageText})</span>{' '}
+        <Button size="sm" aria-label="Tell the leaders about the release chain" onClick={() => openInterjectDialog({ prefill: releaseChainTellPrefill(line, APP_VERSION) })}>Tell the leaders</Button>
+      </>}
       {behind && <>
         <br />
         <span>Newest: {behind.first}{behind.moreCount > 0 ? ` (+${behind.moreCount} more)` : ''}</span>
