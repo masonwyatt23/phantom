@@ -144,6 +144,19 @@ export function joinPoolReach(
     reach.hosts.push(host);
     if (reason !== null) reasons.push(reason);
   }
+  // Cross-slot identity: `matched` is set only on a proven-unique resolution,
+  // and equal matched names mean both slots landed on the same record — two
+  // records can never share a name and each match uniquely, since an alias
+  // matching that name would see both and stay ambiguous. Unresolved or
+  // ambiguous slots keep "unknown" and are never declared equal. A match is
+  // case-insensitive, so the comparison is too.
+  const [primaryHost, backupHost] = reach.hosts;
+  if (primaryHost !== undefined && backupHost !== undefined &&
+      primaryHost.matched !== UNKNOWN && backupHost.matched !== UNKNOWN &&
+      primaryHost.matched.toLowerCase() === backupHost.matched.toLowerCase()) {
+    reasons.push(`pool: primary and backup resolve to the same computer ` +
+      `(${sanitizeIdentityText(primaryHost.matched, home)}); the backup is not an independent host`);
+  }
   return reach;
 }
 
