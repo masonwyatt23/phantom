@@ -179,22 +179,75 @@ export async function composeOwnerReviewReply(now: Date, deps: OwnerStatusDeps =
   } catch { return OWNER_REVIEW_FALLBACK; }
 }
 
+const DEFAULT_OWNERS_READ_DEADLINE_MS = 1500;
+const OWNERS_TIMEOUT_REASON = 'coordination ledger: ownership read timeout';
+const OWNERS_UNKNOWN_REASON = 'coordination ledger: missing or unreadable';
+
 /** Reader seam for the default owners answer. */
 export interface DefaultOwnersReaders {
   read?: (surface: string) => Promise<SurfaceOwnerReport | null>;
+  deadlineMs?: number;
+  setTimeout?: typeof globalThis.setTimeout;
+  clearTimeout?: typeof globalThis.clearTimeout;
+}
+
+function unknownSurfaceOwner(surface: string, asOf: string, reason: string): SurfaceOwnerReport {
+  return {
+    schemaVersion: 1,
+    authority: 'none',
+    surface,
+    asOf,
+    owner: 'UNKNOWN',
+    ownerSource: 'none',
+    liveClaims: [],
+    lastLanded: null,
+    scannedPaths: [],
+    reasons: [reason],
+  };
+}
+
+function readSurfaceOwnerWithDeadline(
+  surface: string,
+  asOf: string,
+  read: (surface: string) => Promise<SurfaceOwnerReport | null>,
+  deadlineMs: number,
+  setTimer: typeof globalThis.setTimeout,
+  clearTimer: typeof globalThis.clearTimeout,
+): Promise<SurfaceOwnerReport> {
+  return new Promise(resolve => {
+    let settled = false;
+    let timer: ReturnType<typeof globalThis.setTimeout> | undefined;
+    const finish = (report: SurfaceOwnerReport): void => {
+      if (settled) return;
+      settled = true;
+      if (timer !== undefined) clearTimer(timer);
+      resolve(report);
+    };
+    try {
+      const pending = Promise.resolve(read(surface));
+      pending.then(report => {
+        finish(report ? { ...report, surface } : unknownSurfaceOwner(surface, asOf, OWNERS_UNKNOWN_REASON));
+      }, () => {
+        finish(unknownSurfaceOwner(surface, asOf, OWNERS_UNKNOWN_REASON));
+      });
+    } catch {
+      finish(unknownSurfaceOwner(surface, asOf, OWNERS_UNKNOWN_REASON));
+      return;
+    }
+    timer = setTimer(() => { finish(unknownSurfaceOwner(surface, asOf, OWNERS_TIMEOUT_REASON)); }, deadlineMs);
+  });
 }
 
 /** Reads every SURFACES key; a null or throwing read becomes an UNKNOWN row
  * for that surface only, never a failure of the whole reply. */
 export async function defaultOwnersReply(now: Date, readers: DefaultOwnersReaders = {}): Promise<string> {
   const read = readers.read ?? ((s: string) => readSurfaceOwner(s, { log: gitSurfaceLog, now: () => now.getTime() }));
+  const deadlineMs = readers.deadlineMs ?? DEFAULT_OWNERS_READ_DEADLINE_MS;
+  const setTimer = readers.setTimeout ?? globalThis.setTimeout;
+  const clearTimer = readers.clearTimeout ?? globalThis.clearTimeout;
   const asOf = now.toISOString();
-  const reports = await Promise.all(Object.keys(SURFACES).map(async (surface): Promise<SurfaceOwnerReport> => {
-    let report: SurfaceOwnerReport | null = null;
-    try { report = await read(surface); } catch { /* UNKNOWN row below */ }
-    return report ? { ...report, surface } : { schemaVersion: 1, authority: 'none', surface, asOf, owner: 'UNKNOWN', ownerSource: 'none',
-      liveClaims: [], lastLanded: null, scannedPaths: [], reasons: ['coordination ledger: missing or unreadable'] };
-  }));
+  const reports = await Promise.all(Object.keys(SURFACES).map(surface =>
+    readSurfaceOwnerWithDeadline(surface, asOf, read, deadlineMs, setTimer, clearTimer)));
   return formatSurfaceOwnersReply(reports, asOf);
 }
 
