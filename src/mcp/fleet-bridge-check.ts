@@ -184,27 +184,30 @@ export async function readFleetBridgeCheck(deps: FleetBridgeCheckDeps = {}): Pro
     // Age must be a finite, nonnegative number: 'UNKNOWN', NaN, Infinity and
     // negative values are all unreadable evidence, and a negative age can never
     // be fresh no matter how small its magnitude. The producer's ageSeconds
-    // was measured inside this read's window, so freshness is re-evaluated at
+    // was measured at the producer's observation, so freshness is re-evaluated at
     // the answer instant: a parseable state mtime gives the exact floored age
     // there, and without one the floored age advances by the elapsed read
-    // time — never earlier than the window's entry, so a slow peer reader
+    // time since that observation (or entry if omitted), so a slow peer reader
     // cannot carry borderline-stale evidence into READY and a backward clock
     // cannot rewind it. Without a mtime the true floored age can sit up to one
     // second higher from the producer's own rounding, so the advance uses the
     // pessimistic ceil bound. A mtime ahead of the evaluation instant is
     // contradictory evidence, unreadable like a negative age.
     const producerAsOfMs = typeof snapshot['asOf'] === 'string' ? Date.parse(snapshot['asOf']) : Number.NaN;
+    const producerTimeValid = snapshot['asOf'] === undefined
+      || (Number.isFinite(producerAsOfMs) && producerAsOfMs <= doneMs);
     const evalMs = Number.isFinite(producerAsOfMs)
       ? Math.max(doneMs, entryMs, producerAsOfMs)
       : Math.max(doneMs, entryMs);
     let answerAgeSeconds: number | null = null;
-    if (typeof ageSeconds === 'number' && Number.isFinite(ageSeconds) && ageSeconds >= 0) {
+    if (producerTimeValid && typeof ageSeconds === 'number' && Number.isFinite(ageSeconds) && ageSeconds >= 0) {
       const mtimeMs = typeof fleetState?.['mtime'] === 'string' ? Date.parse(fleetState['mtime']) : Number.NaN;
       if (Number.isFinite(mtimeMs)) {
         const ageMs = evalMs - mtimeMs;
         answerAgeSeconds = ageMs < 0 ? null : Math.floor(ageMs / 1000);
       } else {
-        answerAgeSeconds = ageSeconds + Math.ceil(Math.max(0, doneMs - entryMs) / 1000);
+        const observedMs = Number.isFinite(producerAsOfMs) ? producerAsOfMs : entryMs;
+        answerAgeSeconds = ageSeconds + Math.ceil(Math.max(0, evalMs - observedMs) / 1000);
       }
     }
     if (answerAgeSeconds === null) {
