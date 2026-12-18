@@ -40,6 +40,8 @@ export interface DotEvidencePacket {
 }
 
 const UNAVAILABLE: Unavailable = { state: 'unavailable' };
+// Match the coordination evidence window's one-minute future-skew allowance.
+const CLAIM_FUTURE_SKEW_MS = 60_000;
 const iso = (ms: number): string => Number.isFinite(ms) ? new Date(ms).toISOString() : 'unknown';
 const parseIsoMs = (value: string): number | null => {
   const text = value.trim();
@@ -90,7 +92,13 @@ export function buildDotEvidencePacket(deps: DotEvidenceDeps): DotEvidencePacket
   });
   const claims = guard('claims-store-unreadable', () => {
     const board = deps.readBoard();
-    if (board.state !== 'known') return null;
+    if (board.state !== 'known' || !Array.isArray(board.claims) || !Number.isFinite(nowMs)) return null;
+    // Validate the entire producer-shaped collection before expiry can hide damage.
+    if (!board.claims.every(c => c != null &&
+      [c.id, c.agent, c.repo, c.task].every(v => typeof v === 'string' && v.trim() !== '') &&
+      Number.isFinite(c.claimedAt) && Number.isFinite(c.expiresAt) &&
+      Number.isFinite(new Date(c.claimedAt).getTime()) && Number.isFinite(new Date(c.expiresAt).getTime()) &&
+      c.expiresAt > c.claimedAt && c.claimedAt <= nowMs + CLAIM_FUTURE_SKEW_MS)) return null;
     return {
       claims: board.claims.filter(c => c.expiresAt > nowMs).map(c => ({
         id: c.id, repo: c.repo, task: String(c.task).slice(0, 200), agent: c.agent, expiresAt: iso(c.expiresAt),
