@@ -11,6 +11,8 @@
  * time. Marks `skipped` when used_frac is 1 or more (window exhausted) and
  * `unseen` when a lane with a target above 0 has no valid usage reading.
  * Exits 1 when any lane is unseen, 2 on bad usage; never writes.
+ * `--require-current-window` adds a `currentWindow` receipt judged once at the
+ * read time, after --lane filtering; it validates window applicability only.
  */
 import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
@@ -25,6 +27,16 @@ export const FLEET_RESOURCES_SCHEMA = 'fleet.resources.v1';
 
 export type FleetResourceStatus = 'ok' | 'skipped' | 'unseen';
 export type FleetResourceSourceState = 'healthy' | 'missing' | 'unreadable';
+export type FleetCurrentWindowReason = 'measured_current_window' | 'usage_unknown' | 'reset_unknown' | 'reset_passed';
+
+export interface FleetCurrentWindow {
+  /** The single read instant the whole report — and this verdict — was judged at. */
+  evaluatedAt: string;
+  /** True only when at least one lane is listed and every listed lane satisfies. */
+  satisfied: boolean;
+  /** resetAt is the normalized ISO instant, or null when the reading has none parseable. */
+  lanes: { lane: string; resetAt: string | null; satisfied: boolean; reason: FleetCurrentWindowReason }[];
+}
 
 export interface FleetResourceLane {
   lane: string;
@@ -49,6 +61,8 @@ export interface FleetResourcesView {
   unseenLanes: string[];
   lanes: FleetResourceLane[];
   selection?: { lane: string; matched: boolean };
+  /** Present only under --require-current-window: per-lane window applicability at the read time. */
+  currentWindow?: FleetCurrentWindow;
 }
 
 export interface FleetResourcesDeps {
@@ -134,6 +148,26 @@ export function buildFleetResourcesView(
   };
 }
 
+/**
+ * Window applicability for the lanes a view already lists (post --lane
+ * filtering): a measured finite nonnegative used_frac plus a reset instant
+ * strictly after `evaluatedAt`. Reasons stay a bounded enum — source text is
+ * never echoed — and no measurement time is inferred from resetAt or metadata.
+ */
+export function buildFleetCurrentWindow(lanes: readonly FleetResourceLane[], evaluatedAt: Date): FleetCurrentWindow {
+  const nowMs = evaluatedAt.getTime();
+  const rows = lanes.map(lane => {
+    const reset = lane.resetAt === null ? NaN : Date.parse(lane.resetAt);
+    const measured = typeof lane.usedFrac === 'number' && Number.isFinite(lane.usedFrac) && lane.usedFrac >= 0;
+    const reason: FleetCurrentWindowReason = !measured ? 'usage_unknown'
+      : !Number.isFinite(reset) ? 'reset_unknown'
+      : reset <= nowMs ? 'reset_passed'
+      : 'measured_current_window';
+    return { lane: lane.lane, resetAt: Number.isFinite(reset) ? new Date(reset).toISOString() : null, satisfied: reason === 'measured_current_window', reason };
+  });
+  return { evaluatedAt: evaluatedAt.toISOString(), satisfied: rows.length > 0 && rows.every(row => row.satisfied), lanes: rows };
+}
+
 /** Read slots.json and resources.json under `<runsDir>/queue`; never throws (read failures land in the view's source states). */
 export async function readFleetResourcesView(
   read: (path: string) => Promise<string> = path => readFile(path, 'utf8'),
@@ -157,6 +191,11 @@ function formatFleetResources(view: FleetResourcesView): string {
   else if (view.selection && !view.selection.matched) lines.push(`unknown lane: ${view.selection.lane} (no matching lane)`);
   else if (view.lanes.length === 0) lines.push('no lanes');
   if (view.slots === 'healthy' && view.resources === 'unreadable') lines.push('resources.json unreadable; every lane reads as unseen');
+  if (view.currentWindow !== undefined) {
+    const failed = view.currentWindow.lanes.filter(lane => !lane.satisfied).map(lane => `${lane.lane}=${lane.reason}`);
+    lines.push(`current-window: ${view.currentWindow.satisfied ? 'satisfied' : 'not satisfied'}; ` +
+      `evaluated=${view.currentWindow.evaluatedAt}` + (failed.length === 0 ? '' : `; ${failed.join(', ')}`));
+  }
   return lines.join('\n');
 }
 
@@ -166,7 +205,12 @@ export async function cmdFleetResources(args: string[], deps: FleetResourcesDeps
       'One line per slots.json lane: target, used_frac (or "unknown") and reset time.\n' +
       '"skipped" marks a lane at used_frac 1 or more; "unseen"\n' +
       'marks a lane with target above 0 the router has not reported. Exits 1 on any unseen lane.\n' +
-      '--lane selects one exact lane; an unknown or unseen selected lane exits 1.');
+      '--lane selects one exact lane; an unknown or unseen selected lane exits 1.\n' +
+      '--require-current-window adds a currentWindow receipt judged once at the read\n' +
+      'time, after --lane filtering: every listed lane must show a measured used_frac\n' +
+      'and a reset instant still ahead of it, else the command exits 1. It validates\n' +
+      'window applicability only — never sample recency or provider entitlement —\n' +
+      'and a failed check never erases a recorded measurement.');
     return 0;
   }
   // --json still answers with the report envelope — read off raw argv since
@@ -177,11 +221,12 @@ export async function cmdFleetResources(args: string[], deps: FleetResourcesDeps
     console.error(`error: fleet resources: ${reason}\n${USAGE}`);
     return 2;
   };
-  const bad = rejectUnknownOptions(args, { flags: ['--json'], values: ['--runs-dir', '--lane'] });
+  const bad = rejectUnknownOptions(args, { flags: ['--json', '--require-current-window'], values: ['--runs-dir', '--lane'] });
   if (bad) return refuse(bad.kind === 'missing-value' ? `${bad.token} requires a value` : 'unknown option');
   let json = false;
   let runsDir = deps.runsDir;
   let selectedLane: string | undefined;
+  let requireCurrentWindow = false;
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]!;
     if (arg === '--') {
@@ -189,6 +234,10 @@ export async function cmdFleetResources(args: string[], deps: FleetResourcesDeps
       break;
     }
     if (arg === '--json') json = true;
+    else if (arg === '--require-current-window') {
+      if (requireCurrentWindow) return refuse('--require-current-window may only be specified once');
+      requireCurrentWindow = true;
+    }
     else if (arg === '--runs-dir') runsDir = args[++i];
     else if (arg === '--lane') {
       if (selectedLane !== undefined) return refuse('--lane may only be specified once');
@@ -198,7 +247,9 @@ export async function cmdFleetResources(args: string[], deps: FleetResourcesDeps
     else return refuse('unexpected positional argument');
   }
   if (runsDir !== undefined && !isAbsolute(runsDir)) return refuse('--runs-dir requires an absolute path');
-  const view = sanitizePublicJson(await readFleetResourcesView(deps.read, runsDir, (deps.now ?? (() => new Date()))(), selectedLane)) as FleetResourcesView;
+  const now = (deps.now ?? (() => new Date()))();
+  const view = sanitizePublicJson(await readFleetResourcesView(deps.read, runsDir, now, selectedLane)) as FleetResourcesView;
+  if (requireCurrentWindow) view.currentWindow = buildFleetCurrentWindow(view.lanes, now);
   console.log(json ? JSON.stringify(view) : formatFleetResources(view));
-  return view.selection?.matched === false || view.unseenLanes.length > 0 ? 1 : 0;
+  return view.selection?.matched === false || view.unseenLanes.length > 0 || view.currentWindow?.satisfied === false ? 1 : 0;
 }
