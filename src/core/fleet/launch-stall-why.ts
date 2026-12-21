@@ -157,8 +157,10 @@ export async function readLaunchStallFacts(runsDir = process.env.ASHLR_RUNS_DIR 
   return Object.entries(lanesOf(status)).map(([lane, s]) => {
     const u = used[lane];
     const merge = merges.get(lane);
+    const configured = num(s.target);
+    const effective = num(s.effective_target);
     return {
-      lane, running: num(s.running), target: num(s.target), queued: num(s.queued),
+      lane, running: num(s.running), target: configured === undefined ? undefined : Math.min(configured, effective ?? configured), queued: num(s.queued),
       held: s.held === true, heldReason: str(s.held_reason),
       usageFrac: num(u?.used_frac), usageResetAt: iso(u?.reset_at),
       lastLaunchAt: launches?.get(lane)?.at ?? undefined,
