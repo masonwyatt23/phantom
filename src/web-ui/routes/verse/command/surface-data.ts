@@ -52,6 +52,7 @@ import type { FleetHistoryResponse } from '../../../../core/verse/fleet-history-
 import type { ReasoningDigest } from '../../../../core/reasoning/types.js';
 import type { CapacityHistoryResponse } from '../../../../core/routing/capacity-history-types.js';
 import { postWithHeldToken } from '../../../data/held-token-post.js';
+import { isRecord } from '../../../../core/util/is-record.js';
 
 /** A read that is allowed to be absent (the autonomy folder's shape, reused). */
 export type OptionalRead<T> = OptionalFleetRead<T>;
@@ -90,10 +91,6 @@ export const SURFACE_KEYS = Object.freeze({
   reasoningDigest: 'verse-reasoning-digest-30d',
   seatHistory: 'verse-seat-history-8d',
 });
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
 
 /**
  * Structural guards: just enough to know the body is the contract's shape

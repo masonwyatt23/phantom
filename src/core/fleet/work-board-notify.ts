@@ -31,6 +31,7 @@ import type { WorkItemEvidence, WorkItemState } from '../comms/work-item-state.j
 import { readLedgerTail } from '../router/outcomes.js';
 import { scrubSecrets } from '../util/scrub.js';
 import { ensurePrivateDirectory, readPrivateFileCapped, writePrivateFileAtomic } from '../verse/preferences.js';
+import { isRecord } from '../util/is-record.js';
 
 /** The only to-states that ever post; RUNNING and RECEIVED stay silent. */
 export const BOARD_NOTIFY_STATES = ['ASSIGNED', 'BLOCKED', 'VERIFIED'] as const;
@@ -581,13 +582,10 @@ const ATTEMPTS_PROJECTION_LIMIT = 4096;
 /** Non-delivered send statuses the writer can journal; 'sent'/'duplicate' never appear. */
 const ATTEMPT_SEND_OUTCOMES: ReadonlySet<string> = new Set(['refused', 'unavailable', 'no-sender']);
 
-const isPlainRecord = (v: unknown): v is Record<string, unknown> =>
-  v !== null && typeof v === 'object' && !Array.isArray(v);
-
 /** Validate one persisted row against `boardNotifyAttemptRow`'s contract;
  * null for anything the writer could not have produced. */
 function projectBoardNotifyAttemptRow(value: unknown): BoardNotifyAttemptRow | null {
-  if (!isPlainRecord(value) || value['v'] !== 1) return null;
+  if (!isRecord(value) || value['v'] !== 1) return null;
   const { at, itemId, state, channel, thread, stage, outcome, reason } = value;
   if (typeof at !== 'string' || at.length > 64 || !Number.isFinite(Date.parse(at))) return null;
   if (typeof itemId !== 'string' || itemId.trim() === '' || itemId.length > 128) return null;

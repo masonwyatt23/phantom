@@ -32,6 +32,7 @@ import { requestGuarded, describeActionError } from './guarded-action.js';
 import { markResolved } from './needs-you-actions.js';
 import { actionOf, readableItemTitle } from './needs-you-model.js';
 import { refreshActivity } from './useActivity.js';
+import { isRecord } from '../../../../core/util/is-record.js';
 
 export const CLOUD_PREVIEWS_KEY = 'verse-cloud-previews';
 const PREVIEWS_PATH = `${VERSE_CLOUD_PATH}/previews`;
@@ -67,9 +68,6 @@ export function deliveryTaskOfItem(id: string): { lane: DeliveryLane; taskId: st
   const pattern = lane === 'cloud' ? CLOUD_TASK_ID_PATTERN : DEVIN_TASK_ID_PATTERN;
   return pattern.test(taskId) ? { lane, taskId } : null;
 }
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  value !== null && typeof value === 'object' && !Array.isArray(value);
 
 function isCheck(value: unknown): value is CloudPrCheck {
   return isRecord(value) && typeof value['id'] === 'string' && typeof value['ok'] === 'boolean' && typeof value['text'] === 'string';

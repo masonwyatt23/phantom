@@ -50,6 +50,7 @@ import {
   type RecentCycle,
 } from './shell/nav-history.js';
 import { sectionImporter } from './shell/section-modules.js';
+import { isRecord } from '../../../core/util/is-record.js';
 
 // ===========================================================================
 // Sections
@@ -227,10 +228,6 @@ interface PersistedV3 {
   dock: unknown;
 }
 
-function isObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
 function stringList(value: unknown, limit: number, re: RegExp, normalize: (id: string) => string = (id) => id): string[] {
   if (!Array.isArray(value)) return [];
   const out: string[] = [];
@@ -248,7 +245,7 @@ function readJson(key: string): Record<string, unknown> | null {
     const raw = localStorage.getItem(key);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as unknown;
-    return isObject(parsed) ? parsed : null;
+    return isRecord(parsed) ? parsed : null;
   } catch {
     return null;
   }

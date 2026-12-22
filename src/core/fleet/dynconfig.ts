@@ -22,6 +22,7 @@ import { lstat, mkdir, open, readFile, rename, unlink } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
+import { isRecord } from '../util/is-record.js';
 
 export const LIVE_CONFIG_FILE = 'live-config.json';
 export const LIVE_CONFIG_AUDIT_FILE = 'live-config-audit.jsonl';
@@ -130,7 +131,6 @@ export interface ResolvedConfig {
 }
 export interface ConfigOptions { runsDir?: string; now?: () => Date }
 
-const isObject = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v);
 const clean = (s: string): string => s.replace(/[\x00-\x1f\x7f]/g, ' ').trim(); // eslint-disable-line no-control-regex
 const isPrimitive = (v: unknown): v is ConfigValue => typeof v === 'number' ? Number.isFinite(v) : typeof v === 'string' || typeof v === 'boolean';
 
@@ -144,11 +144,11 @@ const queueDir = (opts: ConfigOptions): string => join(runsDirOf(opts), 'queue')
 /** Flatten slots.json (direct or `lanes`-wrapped lane map) into dot keys. */
 function flattenSlots(raw: unknown): Record<string, ConfigValue> {
   const out: Record<string, ConfigValue> = {};
-  if (!isObject(raw)) return out;
+  if (!isRecord(raw)) return out;
   if (typeof raw.hard_cap === 'number' && Number.isFinite(raw.hard_cap)) out.hard_cap = raw.hard_cap;
-  const lanes = Object.hasOwn(raw, 'lanes') && isObject(raw.lanes) ? raw.lanes : raw;
+  const lanes = Object.hasOwn(raw, 'lanes') && isRecord(raw.lanes) ? raw.lanes : raw;
   for (const [lane, row] of Object.entries(lanes)) {
-    if (!LANE_ID.test(lane) || !isObject(row)) continue;
+    if (!LANE_ID.test(lane) || !isRecord(row)) continue;
     for (const field of ['target', 'floor', 'ceiling', 'hard_cap']) {
       const v = row[field];
       if (typeof v === 'number' && Number.isFinite(v)) out[`lanes.${lane}.${field}`] = v;
@@ -160,7 +160,7 @@ function flattenSlots(raw: unknown): Record<string, ConfigValue> {
 function flattenBudget(raw: unknown): Record<string, ConfigValue> {
   const out: Record<string, ConfigValue> = {};
   const walk = (node: unknown, prefix: string, depth: number): void => {
-    if (!isObject(node) || depth > 6) return;
+    if (!isRecord(node) || depth > 6) return;
     for (const [k, v] of Object.entries(node)) {
       if (k === '__proto__' || !/^[A-Za-z0-9_-]+$/.test(k)) continue;
       const key = prefix ? `${prefix}.${k}` : k;
@@ -171,10 +171,10 @@ function flattenBudget(raw: unknown): Record<string, ConfigValue> {
   return out;
 }
 function parseLive(raw: unknown): LiveConfigFile | null {
-  if (!isObject(raw) || raw.v !== 1 || !isObject(raw.overrides)) return null;
+  if (!isRecord(raw) || raw.v !== 1 || !isRecord(raw.overrides)) return null;
   const overrides: Record<string, LiveEntry> = {};
   for (const [key, e] of Object.entries(raw.overrides)) {
-    if (!isObject(e) || !isPrimitive(e.value)) return null;
+    if (!isRecord(e) || !isPrimitive(e.value)) return null;
     overrides[key] = { value: e.value, by: typeof e.by === 'string' ? e.by : '', at: typeof e.at === 'string' ? e.at : '', reason: typeof e.reason === 'string' ? e.reason : '' };
   }
   return { v: 1, last_change_by: typeof raw.last_change_by === 'string' ? raw.last_change_by : '', overrides };

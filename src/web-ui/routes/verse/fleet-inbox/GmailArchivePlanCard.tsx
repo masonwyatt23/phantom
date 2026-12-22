@@ -5,6 +5,7 @@ import { usePollWhileVisible } from '../shell/section-visibility.js';
 import { CopyPill } from '../apps/CopyPill.js';
 import { gmailEvidenceLine, readGmailEvidence, triageAge } from './gmail-triage-model.js';
 import styles from './fleet-inbox.module.css';
+import { isRecord } from '../../../../core/util/is-record.js';
 
 export const GMAIL_ARCHIVE_PLAN_PATH = '/api/verse/comms/gmail-triage/archive-plan';
 const SCHEMA = 'fleet.gmail-archive-plan-latest.v1';
@@ -15,7 +16,6 @@ const gmailArchivePlanQuery: QueryDef<unknown> = { key: 'verse-fleet-comms-gmail
 
 interface Plan { inbox: string; at: string; unread: number; target: number; archiveCount: number; topSenders: { sender: string; count: number }[] }
 
-const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const isCount = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0;
 
 /** Plans from the payload; [] when none saved; null when the payload is not ours. Defensive, never repairing. */

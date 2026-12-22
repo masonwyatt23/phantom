@@ -46,6 +46,7 @@ import { lstat } from 'node:fs/promises';
 import { basename, isAbsolute, join } from 'node:path';
 
 import { killSwitchPath } from '../sandbox/policy.js';
+import { shellJoin } from '../util/shell-quote.js';
 import { DESKTOP_UPDATE_INTERLOCK } from '../desktop/update-interlock.js';
 import { childProcessEnv, pickLoginShell } from './login-path.js';
 import { defaultVerseRoot } from './preferences.js';
@@ -65,7 +66,6 @@ import {
   needsYouLine,
   newAgentToken,
   removeAgentHooks,
-  shellJoinArgs,
   type AgentHookInstall,
   type AgentHookInstallOptions,
 } from './terminal-agent-hooks.js';
@@ -1022,7 +1022,7 @@ export function createTerminalManager(opts: TerminalManagerOptions = {}): Termin
           }
           if (!install) token = null;
         }
-        if (install) command = `${command} ${shellJoinArgs(install.args)}`;
+        if (install) command = `${command} ${shellJoin(install.args)}`;
         agentRec = {
           kind: agentKind,
           channel: install ? 'hooks' : 'heuristic',

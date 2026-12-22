@@ -31,6 +31,7 @@ import { canonicalFilesystemPathIdentity } from '../sandbox/policy.js';
 import { fsyncDirectory } from '../util/durability.js';
 import { acquireLocalStoreLock, releaseLocalStoreLock } from './local-store-lock.js';
 import { ownedByCurrentUser } from '../util/stable-file-read.js';
+import { isRecord } from '../util/is-record.js';
 
 const DATE_LEDGER_FILE_RE = /^(\d{4}-\d{2}-\d{2})\.jsonl$/;
 const DEFAULT_READ_MAX_FILES = 32;
@@ -303,10 +304,6 @@ function dispatchManifestSummary(event: DispatchManifestEvent, recorded: boolean
   };
 }
 
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
-
 function isCanonicalTimestamp(value: unknown): value is string {
   if (typeof value !== 'string') return false;
   const parsed = Date.parse(value);
@@ -322,7 +319,7 @@ function isCount(value: unknown): value is number {
 }
 
 function isCountMap(value: unknown): value is Record<string, number> {
-  if (!isPlainRecord(value)) return false;
+  if (!isRecord(value)) return false;
   const entries = Object.entries(value);
   return entries.length <= MAX_MAP_KEYS && entries.every(([key, count]) => ENGINE_IDS.has(key as EngineId) && isCount(count));
 }
@@ -333,7 +330,7 @@ function onlyKeys(value: Record<string, unknown>, allowed: readonly string[]): b
 }
 
 function isAssignment(value: unknown): value is DispatchManifestAssignment {
-  if (!isPlainRecord(value) || !onlyKeys(value, ['itemId', 'attemptId', 'source', 'repo', 'title', 'backend', 'routeReason', 'model'])) return false;
+  if (!isRecord(value) || !onlyKeys(value, ['itemId', 'attemptId', 'source', 'repo', 'title', 'backend', 'routeReason', 'model'])) return false;
   return isBoundedString(value['itemId'], MAX_TEXT.itemId) &&
     (value['attemptId'] === undefined || isBoundedString(value['attemptId'], 160)) &&
     typeof value['source'] === 'string' && PERSISTED_WORK_SOURCES.has(value['source']) &&
@@ -345,7 +342,7 @@ function isAssignment(value: unknown): value is DispatchManifestAssignment {
 }
 
 function isDispatchManifestEvent(value: unknown): value is DispatchManifestEvent {
-  if (!isPlainRecord(value) || !onlyKeys(value, [
+  if (!isRecord(value) || !onlyKeys(value, [
     'schemaVersion', 'manifestId', 'ts', 'machineId', 'mode', 'dryRun', 'claimedItemIds',
     'assignments', 'unassigned', 'slots', 'backendCounts', 'resourceSnapshotAt', 'counts',
   ])) return false;
@@ -357,9 +354,9 @@ function isDispatchManifestEvent(value: unknown): value is DispatchManifestEvent
     !value['claimedItemIds'].every((id) => isBoundedString(id, MAX_TEXT.itemId)) ||
     !Array.isArray(value['assignments']) || value['assignments'].length > MAX_ITEMS || !value['assignments'].every(isAssignment) ||
     !Array.isArray(value['unassigned']) || value['unassigned'].length > MAX_ITEMS ||
-    !value['unassigned'].every((item) => isPlainRecord(item) && onlyKeys(item, ['itemId', 'reason']) &&
+    !value['unassigned'].every((item) => isRecord(item) && onlyKeys(item, ['itemId', 'reason']) &&
       isBoundedString(item['itemId'], MAX_TEXT.itemId) && item['reason'] === 'no-slots') ||
-    !isCountMap(value['slots']) || !isCountMap(value['backendCounts']) || !isPlainRecord(value['counts']) ||
+    !isCountMap(value['slots']) || !isCountMap(value['backendCounts']) || !isRecord(value['counts']) ||
     !onlyKeys(value['counts'], ['claimed', 'assigned', 'unassigned'])) return false;
   if (!isCount(value['counts']['claimed']) || !isCount(value['counts']['assigned']) ||
     !isCount(value['counts']['unassigned'])) return false;
@@ -375,7 +372,6 @@ function isDispatchManifestEvent(value: unknown): value is DispatchManifestEvent
 function sameFile(left: ReturnType<typeof fstatSync>, right: ReturnType<typeof fstatSync>): boolean {
   return left.dev === right.dev && left.ino === right.ino;
 }
-
 
 function unsafeFile(stat: ReturnType<typeof fstatSync>): boolean {
   return Number(stat.nlink) !== 1 || !ownedByCurrentUser(stat.uid) ||

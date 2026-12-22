@@ -23,12 +23,9 @@ import {
   type LessonsStateV1,
 } from '../../../../core/learn/retro/types.js';
 import { postWithHeldToken } from '../../../data/held-token-post.js';
+import { isRecord } from '../../../../core/util/is-record.js';
 
 export const LESSONS_KEY = 'verse-learning-lessons';
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
 
 /** Just enough shape to never crash a render on a mismatched server. */
 export function narrowLessons(raw: unknown): LessonsStateV1 | null {

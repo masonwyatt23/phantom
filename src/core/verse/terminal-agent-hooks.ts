@@ -38,6 +38,7 @@ import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 
 import { assurePrivateStoragePath, type PrivateStorageAssurance } from '../util/private-storage.js';
+import { shellQuote } from '../util/shell-quote.js';
 import type { VerseTerminalAgentKind } from './workbench-types.js';
 
 /** Catalog app id → the agent kind whose tab reports a status. */
@@ -142,16 +143,6 @@ async function writeAtomic(path: string, content: string, mode: number): Promise
   await rename(temp, path);
 }
 
-/** Single-quote for sh. */
-function sq(value: string): string {
-  return `'${value.replace(/'/g, `'\\''`)}'`;
-}
-
-/** Launch arguments as typed into the shell: quoted only when needed (preview.ts shellJoin's rule). */
-export function shellJoinArgs(args: readonly string[]): string {
-  return args.map((a) => (/^[A-Za-z0-9_@%+=:,./-]+$/.test(a) ? a : sq(a))).join(' ');
-}
-
 /**
  * The hook script. `$1` is the state; the agent's event JSON is the second
  * argument (Codex's notify) or stdin (Claude Code's hooks), passed through as
@@ -169,8 +160,8 @@ curl_bin=/usr/bin/curl
 [ -x "$curl_bin" ] || curl_bin=$(command -v curl 2>/dev/null) || exit 0
 printf '%s' "$body" | "$curl_bin" -s -m 3 -o /dev/null -X POST \\
   -H 'content-type: application/json' \\
-  -H ${sq(`x-ashlr-agent-token: ${token}`)} \\
-  --data-binary @- ${sq(`${url}?state=`)}"$state" >/dev/null 2>&1
+  -H ${shellQuote(`x-ashlr-agent-token: ${token}`)} \\
+  --data-binary @- ${shellQuote(`${url}?state=`)}"$state" >/dev/null 2>&1
 exit 0
 `;
 }
@@ -218,7 +209,7 @@ function dq(value: string): string {
 function hookCommand(scriptPath: string, state: string, platform: NodeJS.Platform): string {
   return platform === 'win32'
     ? `${dq(process.execPath)} ${dq(scriptPath)} ${state}`
-    : `/bin/sh ${sq(scriptPath)} ${state}`;
+    : `/bin/sh ${shellQuote(scriptPath)} ${state}`;
 }
 
 /** Claude Code's per-launch settings: our hooks only. */

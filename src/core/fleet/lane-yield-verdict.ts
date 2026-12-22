@@ -10,6 +10,7 @@
 import { canonicalJson } from '../authority/canonical-json.js';
 import { parseLedgerTs } from '../metrics/loop.js';
 import { hasRevertEvidence } from './slot-yield.js';
+import { isRecord } from '../util/is-record.js';
 
 const VERDICT_UNKNOWN_BELOW = 10;
 const VERDICT_LOW_MIN_JOBS = 20;
@@ -32,7 +33,6 @@ export interface LaneYieldStats {
 interface YieldWindow { since: number; until?: number }
 
 const round = (n: number): number => Math.round(n * 1000) / 1000;
-const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 
 /**
  * Count one lane's finished jobs in the window. Rows that are not objects or lack a lane are
@@ -41,7 +41,7 @@ const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v =
 export function laneYield(jobs: readonly unknown[], lane: string, window?: YieldWindow): LaneYieldStats {
   let n = 0, empty = 0, merged = 0;
   for (const row of jobs) {
-    if (!isObject(row) || row.lane !== lane) continue;
+    if (!isRecord(row) || row.lane !== lane) continue;
     const at = typeof row.at === 'number' && Number.isFinite(row.at) ? row.at : null;
     if (window && (at === null || at < window.since || (window.until !== undefined && at > window.until))) continue;
     n++;
@@ -148,7 +148,7 @@ export function parseLaneJobs(ledger: string): LaneJob[] {
   for (const [seq, line] of ledger.split('\n').entries()) {
     let row: unknown;
     try { row = JSON.parse(line); } catch { continue; }
-    if (!isObject(row)) continue;
+    if (!isRecord(row)) continue;
     const id = firstString(row, JOB_KEYS);
     if (!id || id.startsWith(BATCH_SESSION_PREFIX)) continue;
     const phase = phaseOf(row);

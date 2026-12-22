@@ -4,11 +4,11 @@ import type { QueryDef } from '../../../data/queries.js';
 import { usePollWhileVisible } from '../shell/section-visibility.js';
 import { useQuery, useRefetch } from '../../../data/hooks.js';
 import styles from '../fleet-host/fleet-host.module.css';
+import { isRecord } from '../../../../core/util/is-record.js';
 
 export interface NodeReachItem { label: string; role: string; lastSeenIso: string | null; state: 'reachable' | 'stale' | 'unknown' }
 
 const STATES: readonly string[] = ['reachable', 'stale', 'unknown'];
-const isRecord = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v);
 
 /** Malformed rows are dropped; a bad state or time becomes unknown, never offline. */
 export function narrowNodes(raw: unknown): NodeReachItem[] {

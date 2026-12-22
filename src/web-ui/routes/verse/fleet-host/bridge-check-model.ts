@@ -1,5 +1,7 @@
 /** Strict display model for the bridge-check verdict. Unknown stays unknown; READY is never inferred. */
 
+import { isRecord } from '../../../../core/util/is-record.js';
+
 export const BRIDGE_SECTIONS = ['runtime', 'claims', 'peers'] as const;
 export type BridgeSectionName = (typeof BRIDGE_SECTIONS)[number];
 
@@ -32,7 +34,6 @@ export interface BridgeCheckView {
 
 const HEALTHY: ReadonlySet<string> = new Set(['ok', 'empty']);
 
-const isRecord = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v);
 const isText = (v: unknown): v is string => typeof v === 'string' && v.length > 0;
 
 const MAX_DISPLAY = 64;

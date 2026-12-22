@@ -92,6 +92,7 @@ import {
 } from './native-browser.js';
 import { sendCaptureToChat, type BrowserCapture, type BrowserScreenshot, type PickedElement } from './send-to-chat.js';
 import styles from './BrowserPanel.module.css';
+import { isRecord } from '../../../../core/util/is-record.js';
 
 // ---------------------------------------------------------------------------
 // Contract + deps
@@ -159,10 +160,6 @@ const DEVICE_ICON: Readonly<Record<DevicePreset, ReactElement>> = {
 
 function errorText(err: unknown): string {
   return err instanceof Error && err.message ? err.message : 'Something went wrong.';
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 function asScreenshot(value: unknown): (BrowserScreenshot & { scale?: number; origin?: { x: number; y: number } }) | null {

@@ -6,6 +6,7 @@
  */
 import { ApiError, apiGet } from '../../../data/client.js';
 import type { QueryDef } from '../../../data/queries.js';
+import { isRecord } from '../../../../core/util/is-record.js';
 
 export const OWNER_THREAD_READ_PATH = '/api/verse/comms/owner-thread';
 const OWNER_THREAD_LIMIT = 100;
@@ -45,8 +46,6 @@ export interface OwnerThreadRead {
 }
 
 export const NO_OWNER_THREAD: OwnerThreadRead = { lines: [], paused: false, channels: [], replyGap: [] };
-
-const isRecord = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
 
 function parseLine(row: unknown): OwnerThreadLine | null {
   if (!isRecord(row)) return null;

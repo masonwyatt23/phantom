@@ -17,6 +17,7 @@
 import { apiGet } from '../../../data/client.js';
 import type { QueryDef } from '../../../data/queries.js';
 import { formatAge } from '../fleet-host/runtime-identity-model.js';
+import { isRecord } from '../../../../core/util/is-record.js';
 
 export const ORDER_CLAIM_EXECUTION_PATH = '/api/verse/fleet/runtime-identity/claim-execution';
 
@@ -41,9 +42,6 @@ export const orderClaimExecutionQuery: QueryDef<unknown> = {
 /** Lane labels are short safe tokens; anything else is shown as 'unknown lane'. */
 const LANE_TEXT = /^[A-Za-z0-9._-]{1,40}$/;
 
-const isObject = (v: unknown): v is Record<string, unknown> =>
-  v !== null && typeof v === 'object' && !Array.isArray(v);
-
 /** A non-negative finite age in seconds, or null when the row carries none. */
 const usableAge = (v: unknown): number | null =>
   typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : null;
@@ -55,7 +53,7 @@ const usableAge = (v: unknown): number | null =>
  * rather than sinking an otherwise-live worker.
  */
 function usableWorker(raw: unknown): { pid: number; lane: unknown; ageSeconds: unknown } | null {
-  if (!isObject(raw)) return null;
+  if (!isRecord(raw)) return null;
   const pid = raw.pid;
   if (typeof pid !== 'number' || !Number.isSafeInteger(pid) || pid <= 0) return null;
   return { pid, lane: raw.lane, ageSeconds: raw.ageSeconds };
@@ -79,11 +77,11 @@ const ageOrder = (v: unknown): number => usableAge(v) ?? AGE_NONE;
  */
 export function orderExecutionText(ownerJob: string | null | undefined, body: unknown): string | null {
   if (typeof ownerJob !== 'string' || ownerJob === '') return null;
-  if (!isObject(body) || body.v !== 1) return 'execution unknown';
+  if (!isRecord(body) || body.v !== 1) return 'execution unknown';
   const report = body.report;
   // A v:1 body without a report object is a foreign payload, not degraded
   // claim-execution evidence — the strip must not read it as one.
-  if (!isObject(report)) return null;
+  if (!isRecord(report)) return null;
   if (report.ledger !== 'known' || report.processes !== 'healthy' || !Array.isArray(report.rows)) {
     return 'execution unknown';
   }
@@ -91,7 +89,7 @@ export function orderExecutionText(ownerJob: string | null | undefined, body: un
   let murky = false;
   let best: { pid: number; lane: unknown; ageSeconds: unknown } | null = null;
   for (const raw of report.rows) {
-    if (!isObject(raw) || raw.jobId !== ownerJob) continue;
+    if (!isRecord(raw) || raw.jobId !== ownerJob) continue;
     matched = true;
     if (raw.state === 'RUNNING') {
       const worker = usableWorker(raw.worker);

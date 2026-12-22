@@ -35,6 +35,7 @@ import { fetchControlDefaults, updateControlDefaults } from '../composer/compose
 import { describeContextError, useTokenGate } from '../context/use-token-gate.js';
 import { Panel, SettingRow } from './SettingRow.js';
 import styles from './SettingsSection.module.css';
+import { isRecord } from '../../../../core/util/is-record.js';
 
 const DESCRIPTION: Readonly<Record<ReasoningDisplay, string>> = {
   collapsed: 'Streams three lines while the model thinks, then folds to “Thought 12s · ~1.8k tok”.',
@@ -71,10 +72,6 @@ type Load =
 
 const MODE_SET: ReadonlySet<string> = new Set(DEFAULT_MODES);
 const EFFORT_SET: ReadonlySet<string> = new Set(VERSE_EFFORTS);
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
 
 /**
  * The defaults as this panel may show them. The body crossed the network, so

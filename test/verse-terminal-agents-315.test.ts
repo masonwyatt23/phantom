@@ -30,8 +30,8 @@ import {
   needsYouLine,
   readHookBody,
   removeAgentHooks,
-  shellJoinArgs,
 } from '../src/core/verse/terminal-agent-hooks.js';
+import { shellJoin } from '../src/core/util/shell-quote.js';
 import { needsYouItems, resetTerminalActivityForTest, terminalActivitySnapshot } from '../src/core/verse/terminal-activity.js';
 import { createBlockTracker, findLocalUrls } from '../src/core/verse/terminal-blocks.js';
 import { parseLaunchFile } from '../src/core/verse/terminal-launch.js';
@@ -138,7 +138,7 @@ describe('terminal-agent-hooks — per-launch hooks, never a global config', () 
     const codex = await installAgentHooks({ kind: 'codex', tabId: 't-cdx', token: 'a'.repeat(48), baseUrl: 'http://127.0.0.1:1', root: dir, platform: 'linux' });
     expect(codex!.args[0]).toBe('-c');
     expect(JSON.parse(codex!.args[1]!.slice('notify='.length))).toEqual(['/bin/sh', path.join(dir, 't-cdx', 'hook.sh'), 'idle']);
-    expect(shellJoinArgs(codex!.args)).toMatch(/^-c 'notify=\["\/bin\/sh",/);
+    expect(shellJoin(codex!.args)).toMatch(/^-c 'notify=\["\/bin\/sh",/);
     expect(await installAgentHooks({ kind: 'devin', tabId: 't-d', token: 'a'.repeat(48), baseUrl: 'http://127.0.0.1:1', root: dir })).toBeNull();
     expect(await installAgentHooks({ kind: 'grok', tabId: 't-g', token: 'a'.repeat(48), baseUrl: 'http://127.0.0.1:1', root: dir })).toBeNull();
     await expect(installAgentHooks({ kind: 'codex', tabId: 't-x', token: 'a', baseUrl: 'http://evil.example:1', root: dir })).rejects.toThrow();
